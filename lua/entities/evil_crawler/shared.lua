@@ -194,10 +194,26 @@ function ENT:Wits()
 	return 1 + EvilCrawler.TAKEN_WITS * math.min(self:Inside(), EvilCrawler.TAKEN_MAX)
 end
 
+local entMeta = FindMetaTable("Entity")
+local traceData = {}
+
+-- the filter runs for every entity a trace touches, entMeta.X(e) skips the slow __index that e:X() goes through
 function ENT:Trace(from, to, mask)
-	self.TraceFilter = self.TraceFilter or function(e)
-		return e ~= self and not e:IsPlayer() and not e:IsNPC() and not e:IsNextBot() and e:GetClass() ~= "prop_ragdoll"
-			and e:GetCollisionGroup() ~= COLLISION_GROUP_DEBRIS and not (self.Torn and (self.Torn[e] or 0) > CurTime())
+	local myTbl = entMeta.GetTable(self)
+	local filter = myTbl.TraceFilter
+	if not filter then
+		filter = function(e)
+			if e == self or entMeta.IsPlayer(e) or entMeta.IsNPC(e) or entMeta.IsNextBot(e) then return false end
+			if entMeta.GetClass(e) == "prop_ragdoll" or entMeta.GetCollisionGroup(e) == COLLISION_GROUP_DEBRIS then return false end
+			local torn = myTbl.Torn
+			return not (torn and (torn[e] or 0) > CurTime())
+		end
+		myTbl.TraceFilter = filter
 	end
-	return util.TraceLine({ start = from, endpos = to, filter = self.TraceFilter, mask = mask or MASK_SOLID })
+
+	traceData.start = from
+	traceData.endpos = to
+	traceData.filter = filter
+	traceData.mask = mask or MASK_SOLID
+	return util.TraceLine(traceData)
 end

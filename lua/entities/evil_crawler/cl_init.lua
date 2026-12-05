@@ -20,6 +20,9 @@ local MOOD_AGITATION = { [0] = 0, [1] = 0.45, [2] = 1 }
 local THREAT_ARC = 35
 local IK_ITERATIONS = 3
 local LOD_DISTANCE = 1500
+local FAR_DISTANCE = 3000
+local FAR_GAP = { 0.07, 0.13 } -- seconds between leg updates when far, random so a group doesn't all update on one frame
+local LOD_FPS = 25 -- below this every crawler draws low res, however close
 local MIN_SHRINK = 0.3
 local SWIM_STILL = 60
 local SWIM_FAST = 250
@@ -179,18 +182,23 @@ function ENT:Gorge(morph, meals, now)
 	self.Meals = meals
 end
 
-local function Wobble(t, phase, freq)
-	return Vector(
-		math.sin(t * freq + phase) + 0.5 * math.sin(t * freq * 2.3 + phase * 1.7),
+local function WobbleUnpacked(t, phase, freq)
+	return math.sin(t * freq + phase) + 0.5 * math.sin(t * freq * 2.3 + phase * 1.7),
 		math.sin(t * freq * 1.3 + phase * 2.1) + 0.5 * math.sin(t * freq * 2.9 + phase),
 		math.sin(t * freq * 0.9 + phase * 3.3) + 0.5 * math.sin(t * freq * 3.1 + phase * 0.6)
-	)
+end
+
+local function Wobble(t, phase, freq)
+	return Vector(WobbleUnpacked(t, phase, freq))
 end
 
 local function Smooth(t)
 	return t * t * (3 - 2 * t)
 end
 
+local chainX, chainY, chainZ = {}, {}, {}
+
+-- every point of every leg goes through here, so it's all plain numbers, Vector maths made piles of garbage
 local function Pose(st, limb, root, target, bow, t, shake, shrink)
 	local pts = st.points
 	local n = limb.segments + 1
@@ -201,13 +209,24 @@ local function Pose(st, limb, root, target, bow, t, shake, shrink)
 		st.lengths = lengths
 		for i, l in ipairs(limb.lengths) do lengths[i] = l * shrink end
 	end
+
+	local rootX, rootY, rootZ = root:Unpack()
+	local targetX, targetY, targetZ = target:Unpack()
+	local bowX, bowY, bowZ = (bow + st.twitch):Unpack()
 	for i = 1, n do
 		local f = (i - 1) / (n - 1)
 		local arch = math.sin(f * math.pi)
-		local noise = Wobble(t, limb.phase + i * 1.9, limb.freq) * wobble + st.twitch
-		pts[i] = LerpVector(f, root, target) + (bow + noise) * arch
+		local x, y, z = WobbleUnpacked(t, limb.phase + i * 1.9, limb.freq)
+		chainX[i] = Lerp(f, rootX, targetX) + (bowX + x * wobble) * arch
+		chainY[i] = Lerp(f, rootY, targetY) + (bowY + y * wobble) * arch
+		chainZ[i] = Lerp(f, rootZ, targetZ) + (bowZ + z * wobble) * arch
 	end
-	SolveChain(pts, lengths, root, target, IK_ITERATIONS)
+	SolveChain(chainX, chainY, chainZ, lengths, IK_ITERATIONS)
+
+	for i = 1, n do
+		pts[i] = pts[i] or Vector()
+		pts[i]:SetUnpacked(chainX[i], chainY[i], chainZ[i])
+	end
 end
 
 local function Resample(pts, m, out)
@@ -398,10 +417,11 @@ end
 function ENT:FootTarget(st, limb, root, rest, up, shrink, now)
 	local h = self.BodyHeight
 
-	local tr = self:Trace(root, rest)
+	local trace = self.Trace
+	local tr = trace(self, root, rest)
 	if tr.Hit and not tr.HitSky then return tr.HitPos, true end
 
-	tr = self:Trace(rest, rest - up * (h * 1.6))
+	tr = trace(self, rest, rest - up * (h * 1.6))
 	if tr.Hit and not tr.HitSky then return tr.HitPos, true end
 
 	local slack = limb.stepDistance * shrink * 0.3
@@ -418,10 +438,11 @@ local function Lift(p, tr, gap)
 end
 
 function ENT:Unclip(pts, gap)
+	local trace = self.Trace
 	for i = 2, #pts - 1 do
-		local tr = self:Trace(pts[i - 1], pts[i])
+		local tr = trace(self, pts[i - 1], pts[i])
 		if tr.Hit and not tr.StartSolid then pts[i] = Lift(pts[i], tr, gap) end
-		tr = self:Trace(pts[i + 1], pts[i])
+		tr = trace(self, pts[i + 1], pts[i])
 		if tr.Hit and not tr.StartSolid then pts[i] = Lift(pts[i], tr, gap) end
 	end
 end
@@ -434,6 +455,14 @@ function ENT:NeighboursPlanted(leg)
 	return true
 end
 
+local function Detailed(pos, size)
+	return RealFrameTime() < 1 / LOD_FPS and EyePos():DistToSqr(pos) < (LOD_DISTANCE * size) ^ 2
+end
+
+local function Far(pos, size)
+	return EyePos():DistToSqr(pos) > (FAR_DISTANCE * size) ^ 2
+end
+
 function ENT:UpdateLimbs()
 	local morph = self:Creature()
 	if not morph then return end
@@ -441,6 +470,7 @@ function ENT:UpdateLimbs()
 	local now = UnPredictedCurTime()
 	local dt = now - (self.LastLimbUpdate or 0)
 	if dt <= 0 then return end
+	if self.LimbState and dt < math.Rand(FAR_GAP[1], FAR_GAP[2]) and Far(self:GetPos(), morph.size) then return end
 	self.LastLimbUpdate = now
 
 	local pos, ang = self:GetPos(), self:GetAngles()
@@ -491,7 +521,7 @@ function ENT:UpdateLimbs()
 	local loud = math.Clamp(speed / SKITTER[2], 0, 1)
 	local shake = 0.04 + 0.04 * agit
 	local squeezed = math.max(MIN_SHRINK / morph.size, 1 - self:GetSqueeze())
-	local near = EyePos():DistToSqr(pos) < (LOD_DISTANCE * morph.size) ^ 2
+	local detailed = Detailed(pos, morph.size)
 
 	local swimming = self:GetSwimming() and not limp
 	local axis, lift, side, stroke
@@ -678,7 +708,7 @@ function ENT:UpdateLimbs()
 
 		local bow = swimming and st.ring * (limb.length * 0.1) or up * (limb.length * shrink * (act == ACT_OUT and 0.08 or 0.35))
 		Pose(st, limb, root, foot, bow, now, shake, shrink)
-		if near then self:Unclip(st.points, limb.width) end
+		if detailed then self:Unclip(st.points, limb.width) end
 
 		if holding and not st.holdSince then st.holdSince = now end
 		if not holding then st.holdSince = nil end
@@ -772,6 +802,21 @@ local function TipColor(f, m)
 	return Shaded(Lerp(k, drawFlesh.r, BONE.r) * m.shade, Lerp(k, drawFlesh.g, BONE.g) * m.shade, Lerp(k, drawFlesh.b, BONE.b) * m.shade, f)
 end
 
+local blob = {}
+
+local function BlobRadius(f)
+	return bW * math.sqrt(1 - (2 * f - 1) ^ 2)
+end
+
+local function BlobColor()
+	return Shaded(drawFlesh.r * 0.7, drawFlesh.g * 0.7, drawFlesh.b * 0.7, 0.5)
+end
+
+local function DrawBlob()
+	for i = 1, 5 do blob[i] = bCenter + bUp * (bT * (3 - i) / 2) end
+	Flesh.Tube(blob, 4, 1, BlobRadius, BlobColor)
+end
+
 function ENT:Bundle(morph)
 	if morph.bundle then return morph.bundle end
 	local rand = EvilCrawler.Rng(self:GetSeed() * 5 + 2)
@@ -802,7 +847,7 @@ function ENT:Bundle(morph)
 	return morph.bundle
 end
 
-function ENT:DrawBelly(morph, near)
+function ENT:DrawBelly(morph, detailed, far)
 	local bundle = self:Bundle(morph)
 	local h = self.BodyHeight * drawRot
 	local squeezed = math.max(MIN_SHRINK / morph.size, 1 - self:GetSqueeze())
@@ -812,7 +857,9 @@ function ENT:DrawBelly(morph, near)
 	local ang = self:GetAngles()
 	ang:RotateAroundAxis(ang:Up(), self.Churn or 0)
 	bFwd, bLeft, bUp, bCenter = ang:Forward(), -ang:Right(), ang:Up(), self:GetPos()
-	local sides, sub = near and 6 or 4, near and 2 or 1
+	if far then return DrawBlob() end
+
+	local sides, sub = detailed and 6 or 4, detailed and 2 or 1
 
 	local gape = (self.Agitation or 0) * 0.15
 	local since = drawNow - self:GetActStart() - PULL_TIME
@@ -861,14 +908,16 @@ function ENT:DrawBelly(morph, near)
 	end
 end
 
+local legShift = Matrix()
+
 function ENT:Draw()
 	self:UpdateLimbs()
 	local morph = self.Morph
 	if not morph or not self.LimbState then return end
 
 	local pos = self:GetPos()
-	local near = EyePos():DistToSqr(pos) < (LOD_DISTANCE * morph.size) ^ 2
-	local sides, sub = near and 6 or 4, near and 3 or 1
+	local detailed, far = Detailed(pos, morph.size), Far(pos, morph.size)
+	local sides, sub = detailed and 6 or 4, detailed and 3 or 1
 
 	drawNow = UnPredictedCurTime()
 	drawHeat = (self.Heat or 0) * (0.85 + 0.15 * math.sin(drawNow * 23 + math.sin(drawNow * 7) * 2))
@@ -890,6 +939,10 @@ function ENT:Draw()
 	end
 	Flesh.SampleLight(pos, drawHeat)
 	render.SetMaterial(Flesh.Material)
+	if far then -- carries the legs along with the body between their updates
+		legShift:SetTranslation(pos - self.LastPos)
+		cam.PushModelMatrix(legShift)
+	end
 	for _, limb in ipairs(morph.legs) do
 		local st = self.LimbState[limb]
 		drawing = st
@@ -903,7 +956,8 @@ function ENT:Draw()
 			Flesh.Tube(st.points, sides, st.lumps[1] and sub * 2 or sub, LimbRadius, LimbColor, limb)
 		end
 	end
-	if EvilCrawler.Setting("abdomen") > 0 then self:DrawBelly(morph, near) end
+	if far then cam.PopModelMatrix() end
+	if EvilCrawler.Setting("abdomen") > 0 then self:DrawBelly(morph, detailed, far) end
 
 	if cv_debug:GetBool() then
 		for _, leg in ipairs(morph.legs) do
