@@ -18,6 +18,10 @@ include("sv_eggs.lua")
 
 local cv_probes = CreateConVar("evil_crawler_debug_probes", "0", 0, "Draw surface probes (needs developer 1)")
 
+-- Think and everything it calls each tick read fields off myTbl and call engine methods off entMeta,
+-- self.X goes through the entity's slow __index every time
+local entMeta = FindMetaTable("Entity")
+
 local GRAVITY = EvilCrawler.GRAVITY
 local STICK_RATE = 8
 local HOLD_RATE = 10
@@ -115,36 +119,42 @@ function ENT:Initialize()
 end
 
 function ENT:Resize()
-	local size = self:Size()
-	if size == self.Scale then return end
-	self.Scale = size
-	self.BodyHeight = self.BaseHeight * size
-	self:SetCollisionBounds(Vector(-12, -12, -12) * size, Vector(12, 12, 12) * size)
+	local myTbl = entMeta.GetTable(self)
+	local size = myTbl.Size(self)
+	if size == myTbl.Scale then return end
+	myTbl.Scale = size
+	myTbl.BodyHeight = myTbl.BaseHeight * size
+	entMeta.SetCollisionBounds(self, Vector(-12, -12, -12) * size, Vector(12, 12, 12) * size)
 end
 
 function ENT:Think()
-	self.Off = self:Switched()
-	self:Resize()
-	self:Crawl(FrameTime())
-	self:UpdateAct(CurTime())
-	self:EggCheck(CurTime())
-	self:NextThink(CurTime())
+	local myTbl = entMeta.GetTable(self)
+	local now = CurTime()
+	myTbl.Off = myTbl.Switched(self)
+	myTbl.Resize(self)
+	myTbl.Crawl(self, FrameTime())
+	myTbl.UpdateAct(self, now)
+	myTbl.EggCheck(self, now)
+	entMeta.NextThink(self, now)
 	return true
 end
 
 function ENT:SenseSurface(pos, fwd, left, up, move)
-	local h = self.BodyHeight
+	local myTbl = entMeta.GetTable(self)
+	local h = myTbl.BodyHeight
+	local trace, gap = myTbl.Trace, myTbl.Gap
 	local reach = h * PROBE_REACH
 	local normal, point, grip = Vector(), Vector(), 0
 
 	local function probe(from, dir, len, weight)
-		local tr = self:Trace(from, from + dir * len)
+		local tr = trace(self, from, from + dir * len)
 		if not tr.Hit or tr.StartSolid or tr.HitSky or tr.HitNoDraw then return false end
-		if IsValid(tr.Entity) and SWINGS[tr.Entity:GetClass()] then return false end
+		local hit = tr.Entity
+		if IsValid(hit) and SWINGS[entMeta.GetClass(hit)] then return false end
 		if cv_probes:GetBool() or cv_debug:GetBool() then debugoverlay.Line(from, tr.HitPos, 0.05, PROBE_COLOR, true) end
 		local near = 1 - math.min(1, tr.HitPos:Distance(pos) / reach)
 		local w = weight * near * near
-		if self.Gap and tr.HitNormal:Dot(self.Gap) < FACING then w = w * GAP_GRIP end
+		if gap and tr.HitNormal:Dot(gap) < FACING then w = w * GAP_GRIP end
 		normal:Add(tr.HitNormal * w)
 		point:Add(tr.HitPos * w)
 		grip = grip + w
@@ -180,12 +190,14 @@ function ENT:SenseSurface(pos, fwd, left, up, move)
 end
 
 function ENT:Headroom(pos, up, height, dir)
-	local h = self.BodyHeight
+	local myTbl = entMeta.GetTable(self)
+	local h = myTbl.BodyHeight
+	local trace = myTbl.Trace
 	local floor = pos - up * height
 	local squeeze = EvilCrawler.Setting("squeeze") > 0
 	local room, ceiling = math.huge, h + ROOM_PAD
 	if squeeze then
-		local tr = self:Trace(floor + up, floor + up * ceiling)
+		local tr = trace(self, floor + up, floor + up * ceiling)
 		if tr.Hit and not tr.StartSolid then
 			ceiling = (tr.HitPos - floor):Dot(up)
 			room = math.max(ceiling * 0.5, ceiling - ROOM_PAD)
@@ -197,8 +209,8 @@ function ENT:Headroom(pos, up, height, dir)
 		if i > 1 and not squeeze then break end
 		local from = floor + up * (h * k)
 		if h * k < ceiling then
-			local tr = self:Trace(from, from + dir * (h * AHEAD))
-			if i == 1 and IsValid(tr.Entity) then self:Bash(tr.Entity, tr.HitPos) end
+			local tr = trace(self, from, from + dir * (h * AHEAD))
+			if i == 1 and IsValid(tr.Entity) then myTbl.Bash(self, tr.Entity, tr.HitPos) end
 			if not tr.Hit then return i > 1 and math.min(room, h * k) or room, dir end
 		end
 	end
@@ -210,66 +222,69 @@ function ENT:Wet(at)
 end
 
 function ENT:SafeMove(from, to)
-	local tr = self:Trace(from, to)
+	local myTbl = entMeta.GetTable(self)
+	local tr = myTbl.Trace(self, from, to)
 	if not tr.Hit then return to end
-	if IsValid(tr.Entity) then self:Bash(tr.Entity, tr.HitPos) end
+	if IsValid(tr.Entity) then myTbl.Bash(self, tr.Entity, tr.HitPos) end
 	if tr.StartSolid then return from end
-	self.Vel = self.Vel - tr.HitNormal * math.min(0, self.Vel:Dot(tr.HitNormal))
+	local vel = myTbl.Vel
+	myTbl.Vel = vel - tr.HitNormal * math.min(0, vel:Dot(tr.HitNormal))
 	return tr.HitPos + tr.HitNormal
 end
 
 function ENT:Crawl(dt)
-	local h = self.BodyHeight
-	local pos = self:GetPos()
-	local up, fwd = self.BodyUp, self.Facing
-	local move = self.Vel:LengthSqr() > 100 and self.Vel:GetNormalized() or fwd
-	local normal, anchor, grip = self:SenseSurface(pos, fwd, up:Cross(fwd), up, move)
+	local myTbl = entMeta.GetTable(self)
+	local h = myTbl.BodyHeight
+	local pos = entMeta.GetPos(self)
+	local up, fwd = myTbl.BodyUp, myTbl.Facing
+	local move = myTbl.Vel:LengthSqr() > 100 and myTbl.Vel:GetNormalized() or fwd
+	local normal, anchor, grip = myTbl.SenseSurface(self, pos, fwd, up:Cross(fwd), up, move)
 
 	local now = CurTime()
-	local loose = grip < (self.Falling and REGRIP or GRIP)
-	local held = now < (self.LetGoUntil or 0)
-	self.Falling = loose or held
-	local wet = self:Wet(pos)
+	local loose = grip < (myTbl.Falling and REGRIP or GRIP)
+	local held = now < (myTbl.LetGoUntil or 0)
+	myTbl.Falling = loose or held
+	local wet = myTbl.Wet(self, pos)
 
 	local target, topSpeed, accel
-	if not self.Falling or wet and not held then target, topSpeed, accel = self:Steer() end
-	if not held and now < (self.LetGoUntil or 0) then
+	if not myTbl.Falling or wet and not held then target, topSpeed, accel = myTbl.Steer(self) end
+	if not held and now < (myTbl.LetGoUntil or 0) then
 		held = true
-		self.Falling = true
+		myTbl.Falling = true
 	end
-	local swimming = self:GetSwimming()
+	local swimming = myTbl.GetSwimming(self)
 	local swim = wet and not held and (loose or not target and swimming
-		or target and self:Wet(target) and (swimming or (target - pos):Dot(up) > h * 0.5)) or false
-	self:SetSwimming(swim)
+		or target and myTbl.Wet(self, target) and (swimming or (target - pos):Dot(up) > h * 0.5)) or false
+	myTbl.SetSwimming(self, swim)
 
-	local speed = self.Vel:Length()
+	local speed = myTbl.Vel:Length()
 	local rush = math.max(1, speed / RUSH_SPEED)
 	local crouch = math.Clamp((speed - CROUCH[1]) / (CROUCH[2] - CROUCH[1]), 0, 1) * CROUCH[3]
 
 	if swim then
-		self.Falling, self.Gap = false, nil
-		local _, u = EvilCrawler.Stroke(self:GetSeed(), now)
+		myTbl.Falling, myTbl.Gap = false, nil
+		local _, u = EvilCrawler.Stroke(myTbl.GetSeed(self), now)
 		local push = target and u < EvilCrawler.STROKE_PUSH
 		local want = SINK
 		if target then
 			local to = target - pos
 			want = push and to:GetNormalized() * topSpeed * SWIM_PACE * math.Clamp((to:Length() - 24) / (h * 1.5), 0, 1) or vector_origin
 		end
-		self.Vel = LerpVector(1 - math.exp(-dt * (push and SWIM_PUSH or SWIM_DRAG)), self.Vel, want)
-		local step = pos + self.Vel * dt
-		if self.Vel.z > 0 and not self:Wet(step + vector_up * SURFACE) then
-			self.Vel.z = 0
-			step = pos + self.Vel * dt
+		myTbl.Vel = LerpVector(1 - math.exp(-dt * (push and SWIM_PUSH or SWIM_DRAG)), myTbl.Vel, want)
+		local step = pos + myTbl.Vel * dt
+		if myTbl.Vel.z > 0 and not myTbl.Wet(self, step + vector_up * SURFACE) then
+			myTbl.Vel.z = 0
+			step = pos + myTbl.Vel * dt
 		end
-		pos = self:SafeMove(pos, step)
+		pos = myTbl.SafeMove(self, pos, step)
 
-		if self.Vel:LengthSqr() > 400 then
-			fwd = LerpVector(1 - math.exp(-dt * SWIM_TURN), fwd, self.Vel:GetNormalized()):GetNormalized()
+		if myTbl.Vel:LengthSqr() > 400 then
+			fwd = LerpVector(1 - math.exp(-dt * SWIM_TURN), fwd, myTbl.Vel:GetNormalized()):GetNormalized()
 		end
 		up = up - fwd * up:Dot(fwd)
 		if up:LengthSqr() < 1e-4 then up = fwd:Angle():Up() end
 		up:Normalize()
-	elseif not self.Falling then
+	elseif not myTbl.Falling then
 		up, fwd = Turn(up, fwd, normal, 1 - math.exp(-dt * STICK_RATE * rush))
 
 		local wish = Vector()
@@ -277,48 +292,48 @@ function ENT:Crawl(dt)
 			local to = target - pos
 			local flat = to - up * to:Dot(up)
 			local along = flat:Length()
-			if self.Puppeting and along < to:Length() * 0.3 then flat, along = fwd, h * 3 end
+			if myTbl.Puppeting and along < to:Length() * 0.3 then flat, along = fwd, h * 3 end
 			wish = flat:GetNormalized() * topSpeed * math.Clamp((along - 24) / (h * 1.5), 0, 1)
 		end
 
 		local height = (pos - anchor):Dot(normal)
 		local dir = wish:LengthSqr() > 1 and wish:GetNormalized() or nil
-		local room, gap = self:Headroom(pos, normal, height, dir)
+		local room, gap = myTbl.Headroom(self, pos, normal, height, dir)
 		if dir then
-			self.Gap, self.GapAt = gap, now
-		elseif now - (self.GapAt or 0) > GAP_HOLD then
-			self.Gap = nil
+			myTbl.Gap, myTbl.GapAt = gap, now
+		elseif now - (myTbl.GapAt or 0) > GAP_HOLD then
+			myTbl.Gap = nil
 		end
 		room = math.Clamp(room, ROOM_MIN, h)
-		self.Room = Lerp(1 - math.exp(-dt * (room < self.Room and DUCK_RATE or RISE_RATE)), self.Room, room)
-		local squeeze = math.Round(1 - self.Room / h, 2)
-		if squeeze ~= self:GetSqueeze() then self:SetSqueeze(squeeze) end
-		wish = wish * math.max(SQUEEZED, math.min(1, self.Room / self.BaseHeight))
+		myTbl.Room = Lerp(1 - math.exp(-dt * (room < myTbl.Room and DUCK_RATE or RISE_RATE)), myTbl.Room, room)
+		local squeeze = math.Round(1 - myTbl.Room / h, 2)
+		if squeeze ~= myTbl.GetSqueeze(self) then myTbl.SetSqueeze(self, squeeze) end
+		wish = wish * math.max(SQUEEZED, math.min(1, myTbl.Room / myTbl.BaseHeight))
 
-		self.Vel = LerpVector(1 - math.exp(-dt * accel), self.Vel, wish)
-		self.Vel = self.Vel - up * self.Vel:Dot(up)
+		myTbl.Vel = LerpVector(1 - math.exp(-dt * accel), myTbl.Vel, wish)
+		myTbl.Vel = myTbl.Vel - up * myTbl.Vel:Dot(up)
 
-		local err = math.min(h * (1 - crouch), self.Room) - height
-		pos = self:SafeMove(pos, pos + self.Vel * dt + normal * (err * (1 - math.exp(-dt * HOLD_RATE * rush))))
+		local err = math.min(h * (1 - crouch), myTbl.Room) - height
+		pos = myTbl.SafeMove(self, pos, pos + myTbl.Vel * dt + normal * (err * (1 - math.exp(-dt * HOLD_RATE * rush))))
 	else
-		self.Gap = nil
+		myTbl.Gap = nil
 		up, fwd = Turn(up, fwd, vector_up, 1 - math.exp(-dt * 3))
-		self.Vel = self.Vel - vector_up * (GRAVITY * (wet and SINK_GRAVITY or 1) * dt)
-		if wet then self.Vel = self.Vel * math.exp(-dt * SWIM_DRAG) end
-		local want = pos + self.Vel * dt
-		pos = self:SafeMove(pos, want)
-		if pos ~= want then self.Vel = self.Vel * math.exp(-dt * 6) end
+		myTbl.Vel = myTbl.Vel - vector_up * (GRAVITY * (wet and SINK_GRAVITY or 1) * dt)
+		if wet then myTbl.Vel = myTbl.Vel * math.exp(-dt * SWIM_DRAG) end
+		local want = pos + myTbl.Vel * dt
+		pos = myTbl.SafeMove(self, pos, want)
+		if pos ~= want then myTbl.Vel = myTbl.Vel * math.exp(-dt * 6) end
 	end
 
-	if not self.Falling and not swim and self.Vel:LengthSqr() > 100 then
-		fwd = LerpVector(1 - math.exp(-dt * 6 * rush), fwd, self.Vel:GetNormalized())
+	if not myTbl.Falling and not swim and myTbl.Vel:LengthSqr() > 100 then
+		fwd = LerpVector(1 - math.exp(-dt * 6 * rush), fwd, myTbl.Vel:GetNormalized())
 	end
 	fwd = fwd - up * fwd:Dot(up)
 	if fwd:LengthSqr() < 1e-4 then fwd = up:Angle():Up() end
 	fwd:Normalize()
 
-	self.BodyUp = up
-	self.Facing = fwd
-	self:SetPos(pos)
-	self:SetAngles(fwd:AngleEx(up))
+	myTbl.BodyUp = up
+	myTbl.Facing = fwd
+	entMeta.SetPos(self, pos)
+	entMeta.SetAngles(self, fwd:AngleEx(up))
 end

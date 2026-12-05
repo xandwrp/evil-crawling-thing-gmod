@@ -172,6 +172,8 @@ function ENT:SetupDataTables()
 	self:NetworkVar("Bool", 1, "Runt") -- stillborn from a broken egg: grows only EvilCrawler.RUNT_LEGS of its legs
 end
 
+local entMeta = FindMetaTable("Entity")
+
 function ENT:LegShare()
 	return self:GetRunt() and EvilCrawler.RUNT_LEGS or 1
 end
@@ -181,8 +183,9 @@ function ENT:Inside()
 end
 
 function ENT:Size()
-	local grow = 1 + EvilCrawler.Setting("grow") * self:GetGorged() / #EvilCrawler.PARTS + EvilCrawler.TAKEN_GROW * self:Inside()
-	return self:Birth() * math.min(grow, EvilCrawler.Setting("grow_max"))
+	local myTbl = entMeta.GetTable(self)
+	local grow = 1 + EvilCrawler.Setting("grow") * myTbl.GetGorged(self) / #EvilCrawler.PARTS + EvilCrawler.TAKEN_GROW * myTbl.Inside(self)
+	return myTbl.Birth(self) * math.min(grow, EvilCrawler.Setting("grow_max"))
 end
 
 function ENT:Birth()
@@ -194,7 +197,6 @@ function ENT:Wits()
 	return 1 + EvilCrawler.TAKEN_WITS * math.min(self:Inside(), EvilCrawler.TAKEN_MAX)
 end
 
-local entMeta = FindMetaTable("Entity")
 local traceData = {}
 
 -- the filter runs for every entity a trace touches, entMeta.X(e) skips the slow __index that e:X() goes through

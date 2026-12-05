@@ -3,6 +3,7 @@ local Victim = EvilCrawler.Victim
 local Hearing = EvilCrawler.Hearing
 local Creature = EvilCrawler.Creature
 local Proxy = EvilCrawler.Proxy
+local entMeta = FindMetaTable("Entity")
 local Souls = Evil.SoulDigestion({ id = "evil_crawler", tricks = { slip = 3, dodge = 5, outrun = 2 } })
 EvilCrawler.Souls = Souls
 
@@ -943,15 +944,16 @@ function ENT:Overhead(prey, now)
 end
 
 function ENT:Fits(now)
-	local r = RHYTHM[self.State]
-	if self.Puppeting or not (r and r.go) then
-		self.Still = false
+	local myTbl = entMeta.GetTable(self)
+	local r = RHYTHM[myTbl.State]
+	if myTbl.Puppeting or not (r and r.go) then
+		myTbl.Still = false
 		return
 	end
-	if now < self.FitUntil then return end
-	self.Still = not self.Still
-	local span = self.Still and r.stop or r.go
-	self.FitUntil = now + math.Rand(span[1], span[2])
+	if now < myTbl.FitUntil then return end
+	myTbl.Still = not myTbl.Still
+	local span = myTbl.Still and r.stop or r.go
+	myTbl.FitUntil = now + math.Rand(span[1], span[2])
 end
 
 function ENT:Winded()
@@ -976,36 +978,37 @@ function ENT:Switched()
 end
 
 function ENT:Steer()
-	if self.Off then return nil, 0, SNAP end
+	local myTbl = entMeta.GetTable(self)
+	if myTbl.Off then return nil, 0, SNAP end
 	local now = CurTime()
-	if now >= (self.NextThought or 0) then
-		self.NextThought = now + ((self.Pace or 0) > 0.3 and QUICK_INTERVAL or THINK_INTERVAL)
-		self:Ponder()
-		self:Route(now)
-		self:CheckProgress(now)
-		if cv_debug:GetBool() and self.Goal then
-			local c = STATE_COLOR[self.State] or color_white
-			debugoverlay.Line(self:GetPos(), self.Goal, THINK_INTERVAL, c, true)
-			debugoverlay.Text(self:GetPos() + self.BodyUp * 40, (self.State or "puppet") .. " " .. #(self.Hits or {}), THINK_INTERVAL)
+	if now >= (myTbl.NextThought or 0) then
+		myTbl.NextThought = now + ((myTbl.Pace or 0) > 0.3 and QUICK_INTERVAL or THINK_INTERVAL)
+		myTbl.Ponder(self)
+		myTbl.Route(self, now)
+		myTbl.CheckProgress(self, now)
+		if cv_debug:GetBool() and myTbl.Goal then
+			local c = STATE_COLOR[myTbl.State] or color_white
+			debugoverlay.Line(entMeta.GetPos(self), myTbl.Goal, THINK_INTERVAL, c, true)
+			debugoverlay.Text(entMeta.GetPos(self) + myTbl.BodyUp * 40, (myTbl.State or "puppet") .. " " .. #(myTbl.Hits or {}), THINK_INTERVAL)
 		end
 	end
 
-	local pilot = self:Piloted()
-	if pilot and (self:GetAct() == EvilCrawler.ACT_NONE or self.Jabbing) then return self:Drive(pilot, now) end
+	local pilot = myTbl.Piloted(self)
+	if pilot and (myTbl.GetAct(self) == EvilCrawler.ACT_NONE or myTbl.Jabbing) then return myTbl.Drive(self, pilot, now) end
 
-	local burst = EvilCrawler.Setting("burst") * self:Winded()
-	if self.DetourUntil and now < self.DetourUntil then
-		return self:GetPos() + self.Detour, (self.Pace or 0) * burst, SNAP
+	local burst = EvilCrawler.Setting("burst") * myTbl.Winded(self)
+	if myTbl.DetourUntil and now < myTbl.DetourUntil then
+		return entMeta.GetPos(self) + myTbl.Detour, (myTbl.Pace or 0) * burst, SNAP
 	end
-	if now < (self.RiseUntil or 0) then return nil, 0, SNAP end
-	self:Fits(now)
-	if self.Still then return nil, 0, SNAP end
-	local pace = self.Pace or 0
-	if CHASING[self.State] then pace = pace * (1 + ANGER_PACE * (self.Anger or 0) + KNOW_PACE * self:Knows("outrun")) end
-	if self.State == "drag" then
-		pace = pace * (1 - math.Clamp(((self.HoldLag or 0) - SNAGGED[1]) / (SNAGGED[2] - SNAGGED[1]), 0, 0.9))
+	if now < (myTbl.RiseUntil or 0) then return nil, 0, SNAP end
+	myTbl.Fits(self, now)
+	if myTbl.Still then return nil, 0, SNAP end
+	local pace = myTbl.Pace or 0
+	if CHASING[myTbl.State] then pace = pace * (1 + ANGER_PACE * (myTbl.Anger or 0) + KNOW_PACE * myTbl.Knows(self, "outrun")) end
+	if myTbl.State == "drag" then
+		pace = pace * (1 - math.Clamp(((myTbl.HoldLag or 0) - SNAGGED[1]) / (SNAGGED[2] - SNAGGED[1]), 0, 0.9))
 	end
-	return self.Way and self.Way[1] or self.Goal, pace * burst, SNAP
+	return myTbl.Way and myTbl.Way[1] or myTbl.Goal, pace * burst, SNAP
 end
 
 local EYE_FLAGS = 65536 + 131072

@@ -1,6 +1,7 @@
 local Victim = EvilCrawler.Victim
 local Creature = EvilCrawler.Creature
 local Proxy = EvilCrawler.Proxy
+local entMeta = FindMetaTable("Entity")
 local Souls = EvilCrawler.Souls
 local ACT_NONE, ACT_STRIKE, ACT_DRAG, ACT_FEED =
 	EvilCrawler.ACT_NONE, EvilCrawler.ACT_STRIKE, EvilCrawler.ACT_DRAG, EvilCrawler.ACT_FEED
@@ -1068,7 +1069,8 @@ function ENT:Murmur(now)
 end
 
 function ENT:Piloted()
-	local ply = self:GetPilot()
+	local myTbl = entMeta.GetTable(self)
+	local ply = myTbl.GetPilot(self)
 	if IsValid(ply) and not ply:Alive() and EvilCrawler.Inside(ply) == self then return ply end
 end
 
