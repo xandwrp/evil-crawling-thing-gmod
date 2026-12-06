@@ -61,7 +61,7 @@ EvilCrawler.SETTINGS = {
 		help = "Size of crawlers spawned from now on. Small ones go down in fewer hits, big ones take more" },
 	{ name = "grow", default = 0, min = 0, max = 3, decimals = 2, label = "Growth",
 		help = "How much bigger a crawler gets for each body it eats, legs swelling with what it's swallowed. "
-			.. "It keeps it until it dies. At 0 it never grows" },
+			.. "It keeps it until it dies, and takes more hits to knock out and kill. At 0 it never grows" },
 	{ name = "grow_max", default = 5, min = 1, max = 10, decimals = 1, label = "Biggest size",
 		help = "Most a crawler can grow, times its starting size" },
 	{ name = "eggs", default = 0, min = 0, max = 1, label = "Lays eggs",

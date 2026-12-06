@@ -1142,22 +1142,22 @@ function ENT:Hurt(attacker, from)
 	if self:GetAct() == EvilCrawler.ACT_OUT then
 		self:Blame(attacker)
 		if IsValid(attacker) and attacker:IsPlayer() then self.Blows = self.Blows + 1 end
-		if EvilCrawler.Setting("killable") > 0 and self.Blows >= EvilCrawler.Setting("kill_hits") * self:Birth() then self:Die() end
+		if EvilCrawler.Setting("killable") > 0 and self.Blows >= EvilCrawler.Setting("kill_hits") * self:Size() then self:Die() end
 		return
 	end
 	if self:Raging(now) then
 		self:Blame(attacker)
-		self.Blows = (self.Blows or 0) + self:Weight(attacker)
+		self.Blows = (self.Blows or 0) + self:Weight(attacker) / self:Size()
 		local need = EvilCrawler.Setting("knockout_hits")
 		if need > 0 and self.Blows >= need then self:KnockOut(now) end
 		return
 	end
-	if EvilCrawler.Setting("knockout_anytime") > 0 and self:Battered(now, self:Weight(attacker)) then
+	if EvilCrawler.Setting("knockout_anytime") > 0 and self:Battered(now, self:Weight(attacker) / self:Size()) then
 		self:Blame(attacker)
 		self:KnockOut(now)
 		return
 	end
-	if self:Provoked(now, self:Weight(attacker)) then
+	if self:Provoked(now, self:Weight(attacker) / self:Birth()) then
 		self:Rage(attacker, now)
 		return
 	end
@@ -1166,7 +1166,7 @@ function ENT:Hurt(attacker, from)
 		return
 	end
 	self:Enrage(attacker, now)
-	if not self:Flinches(now, self:Weight(attacker)) then return end
+	if not self:Flinches(now, self:Weight(attacker) / self:Birth()) then return end
 
 	if self:GetAct() ~= EvilCrawler.ACT_NONE then self:Release() end
 	self:Flee(IsValid(attacker) and attacker:EyePos() or from, now)
@@ -1249,8 +1249,10 @@ function ENT:Raging(now)
 	return now < self:GetRageUntil()
 end
 
+-- What one hit counts for. Callers divide it by size: Size() for knockouts, so a fed crawler is hard
+-- to put down, but Birth() for rage and fleeing, or a big one would never rage and so never go down.
 function ENT:Weight(attacker)
-	return (IsValid(attacker) and attacker:IsPlayer() and 1 or EvilCrawler.Setting("npc_hits")) / self:Birth()
+	return IsValid(attacker) and attacker:IsPlayer() and 1 or EvilCrawler.Setting("npc_hits")
 end
 
 function ENT:Provoked(now, w)
