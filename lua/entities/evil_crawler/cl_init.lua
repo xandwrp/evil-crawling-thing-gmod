@@ -4,6 +4,7 @@ include("evil_crawler/cl_flesh.lua")
 include("evil_crawler/cl_remains.lua")
 include("evil_crawler/cl_struggle.lua")
 include("evil_crawler/cl_stomach.lua")
+include("evil_crawler/cl_profile.lua")
 
 local cv_debug = CreateClientConVar("evil_crawler_debug", "0", false, false, "Draw foot targets")
 
@@ -19,12 +20,19 @@ local FOOT_SOUND_GAP = 0.03
 local MOOD_AGITATION = { [0] = 0, [1] = 0.45, [2] = 1 }
 local THREAT_ARC = 35
 local IK_ITERATIONS = 3
-local LOD_DISTANCE = 1500
-local FAR_DISTANCE = 3000
-local FAR_GAP = { 0.07, 0.13 } -- seconds between leg updates when far, random so a group doesn't all update on one frame
-local LOD_FPS = { 25, 35 } -- below the first every crawler draws low res, however close, above the second they go back
--- the gap has to beat what low res gains, or it flips straight back and flickers
-local LOD_HOLD = { 5, 80 } -- seconds to stay low res before trying again, doubling each time it falls straight back
+-- Detail by how tall the body looks on screen, see Evil.Band. A size 1 crawler is about 68 units tall,
+-- so 40 pixels is about 1500 units away at the default fov.
+--   unclip: lift legs out of walls, two traces per joint
+--   strip: send tubes as triangle strips, small enough that their shading shift doesn't show
+--   blob: the belly as one lump, and the legs carried along with the body between updates
+--   gap: seconds between leg updates, give or take 30% so a group doesn't all update on one frame
+local BANDS = {
+	{ px = 40, sides = 6, legSub = 3, bellySub = 2, unclip = true },
+	{ px = 32, sides = 4, legSub = 1, bellySub = 1 },
+	{ px = 20, sides = 4, legSub = 1, bellySub = 1, strip = true },
+	{ px = 8, sides = 4, legSub = 1, bellySub = 1, strip = true, blob = true },
+	{ px = 0, sides = 3, legSub = 1, bellySub = 1, strip = true, blob = true, gap = 0.1 },
+}
 local MIN_SHRINK = 0.3
 local SWIM_STILL = 60
 local SWIM_FAST = 250
@@ -96,8 +104,10 @@ local DEBUG_TARGET = Color(0, 255, 0)
 local DEBUG_DANGLE = Color(255, 160, 0)
 
 local Flesh = EvilCrawler.Flesh
+local Profile = EvilCrawler.Profile
+local SysTime = SysTime
 local SolveChain = EvilCrawler.SolveChain
-local CatmullRom = Flesh.CatmullRom
+local CatmullRomInto = Flesh.CatmullRomInto
 
 function ENT:Initialize()
 	self:SetRenderBounds(Vector(-BOUNDS, -BOUNDS, -BOUNDS), Vector(BOUNDS, BOUNDS, BOUNDS))
@@ -237,7 +247,7 @@ local function Resample(pts, m, out)
 		local u = (i - 1) / (m - 1) * (n - 1)
 		local seg = math.min(math.floor(u), n - 2)
 		local s = seg + 1
-		out[i] = CatmullRom(pts[math.max(s - 1, 1)], pts[s], pts[s + 1], pts[math.min(s + 2, n)], u - seg)
+		out[i] = CatmullRomInto(out[i] or Vector(), pts[math.max(s - 1, 1)], pts[s], pts[s + 1], pts[math.min(s + 2, n)], u - seg)
 	end
 	return out
 end
@@ -457,46 +467,12 @@ function ENT:NeighboursPlanted(leg)
 	return true
 end
 
-local lowFps = false
-local avgFrame, lowUntil, raisedAt = nil, 0, -math.huge
-local hold = LOD_HOLD[1]
-local checkedFrame
-
-local function LowFps()
-	local frame = FrameNumber()
-	if frame == checkedFrame then return lowFps end
-	checkedFrame = frame
-
-	local ft = RealFrameTime()
-	avgFrame = Lerp(math.min(1, ft * 2), avgFrame or ft, ft) -- one hitch can't flip it
-	local now = RealTime()
-	if not lowFps and avgFrame > 1 / LOD_FPS[1] then
-		lowFps = true
-		hold = now - raisedAt < LOD_HOLD[1] and math.min(hold * 2, LOD_HOLD[2]) or LOD_HOLD[1]
-		lowUntil = now + hold
-	elseif lowFps and now > lowUntil and avgFrame < 1 / LOD_FPS[2] then
-		lowFps = false
-		raisedAt = now
-	end
-	return lowFps
-end
-
-local function Detailed(pos, size)
-	return not LowFps() and EyePos():DistToSqr(pos) < (LOD_DISTANCE * size) ^ 2
-end
-
-local function Far(pos, size)
-	return EyePos():DistToSqr(pos) > (FAR_DISTANCE * size) ^ 2
-end
-
-function ENT:UpdateLimbs()
-	local morph = self:Creature()
-	if not morph then return end
-
+-- band: from BANDS, how much work this frame's legs are worth
+function ENT:UpdateLimbs(morph, band)
 	local now = UnPredictedCurTime()
 	local dt = now - (self.LastLimbUpdate or 0)
 	if dt <= 0 then return end
-	if self.LimbState and dt < math.Rand(FAR_GAP[1], FAR_GAP[2]) and Far(self:GetPos(), morph.size) then return end
+	if self.LimbState and band.gap and dt < math.Rand(band.gap * 0.7, band.gap * 1.3) then return end
 	self.LastLimbUpdate = now
 
 	local pos, ang = self:GetPos(), self:GetAngles()
@@ -547,7 +523,7 @@ function ENT:UpdateLimbs()
 	local loud = math.Clamp(speed / SKITTER[2], 0, 1)
 	local shake = 0.04 + 0.04 * agit
 	local squeezed = math.max(MIN_SHRINK / morph.size, 1 - self:GetSqueeze())
-	local detailed = Detailed(pos, morph.size)
+	local unclip = band.unclip
 
 	local swimming = self:GetSwimming() and not limp
 	local axis, lift, side, stroke
@@ -575,6 +551,10 @@ function ENT:UpdateLimbs()
 		threatYaw = math.deg(math.atan2(d:Dot(left), d:Dot(fwd)))
 	end
 
+	local prof = Profile.on
+	local feetTime, poseTime, unclipTime, unclipped = 0, 0, 0, 0
+	local clock
+
 	local airborne, maxAirborne = 0, math.ceil(#morph.legs * Lerp(skitter, MAX_AIRBORNE, SKITTER[3]))
 	for _, leg in ipairs(morph.legs) do
 		local st = self.LimbState[leg]
@@ -600,7 +580,9 @@ function ENT:UpdateLimbs()
 		local shrink = role and 1 or squeezed
 		local yaw = math.rad(limb.angle)
 		local rest = pos + (fwd * math.cos(yaw) + left * math.sin(yaw)) * (limb.length * limb.spread * shrink) + lead
+		if prof then clock = SysTime() end
 		local target, grounded = self:FootTarget(st, limb, root, rest, up, shrink, now)
+		if prof then feetTime = feetTime + SysTime() - clock end
 		if not grounded then
 			target = target + Wobble(now * 2, limb.phase, limb.freq) * limb.length * 0.2
 		end
@@ -733,8 +715,19 @@ function ENT:UpdateLimbs()
 		st.blood = math.max(0, st.blood - dt * 0.02)
 
 		local bow = swimming and st.ring * (limb.length * 0.1) or up * (limb.length * shrink * (act == ACT_OUT and 0.08 or 0.35))
+		if prof then clock = SysTime() end
 		Pose(st, limb, root, foot, bow, now, shake, shrink)
-		if detailed then self:Unclip(st.points, limb.width) end
+		if prof then
+			poseTime = poseTime + SysTime() - clock
+			clock = SysTime()
+		end
+		if unclip then
+			self:Unclip(st.points, limb.width)
+			if prof then
+				unclipTime = unclipTime + SysTime() - clock
+				unclipped = unclipped + (#st.points - 2) * 2
+			end
+		end
 
 		if holding and not st.holdSince then st.holdSince = now end
 		if not holding then st.holdSince = nil end
@@ -744,6 +737,13 @@ function ENT:UpdateLimbs()
 			Coil(st, limb, role, root, a, b, r, up, now - st.holdSince)
 		end
 		st.wrap = math.Approach(st.wrap, holding and 1 or 0, dt * (holding and 12 or 2.5))
+	end
+
+	if prof then
+		local legs = #morph.legs
+		Profile.Add("limbs.feet", feetTime, legs, "legs")
+		Profile.Add("limbs.pose", poseTime, legs, "legs")
+		if unclip then Profile.Add("limbs.unclip", unclipTime, unclipped, "traces") end
 	end
 end
 
@@ -797,10 +797,20 @@ local function LimbColor(f, limb)
 end
 
 local bFwd, bLeft, bUp, bCenter, bW, bT
+-- the same frame as numbers, for ShellInto
+local fx, fy, fz, lx, ly, lz, ux, uy, uz, cx, cy, cz
 
 local function Shell(phi, theta, k)
 	local rho = math.sin(theta) * bW * k
 	return bCenter + bFwd * (math.cos(phi) * rho) + bLeft * (math.sin(phi) * rho) + bUp * (math.cos(theta) * bT * k)
+end
+
+-- Shell, written into out, for points rebuilt every frame
+local function ShellInto(out, phi, theta, k)
+	local rho = math.sin(theta) * bW * k
+	local a, b, c = math.cos(phi) * rho, math.sin(phi) * rho, math.cos(theta) * bT * k
+	out:SetUnpacked(cx + fx * a + lx * b + ux * c, cy + fy * a + ly * b + uy * c, cz + fz * a + lz * b + uz * c)
+	return out
 end
 
 local function Shaded(r, g, bl, f)
@@ -839,8 +849,12 @@ local function BlobColor()
 end
 
 local function DrawBlob()
-	for i = 1, 5 do blob[i] = bCenter + bUp * (bT * (3 - i) / 2) end
-	Flesh.Tube(blob, 4, 1, BlobRadius, BlobColor)
+	for i = 1, 5 do
+		local up = bT * (3 - i) / 2
+		blob[i] = blob[i] or Vector()
+		blob[i]:SetUnpacked(cx + ux * up, cy + uy * up, cz + uz * up)
+	end
+	Flesh.Tube(blob, 4, 1, BlobRadius, BlobColor, nil, true) -- only drawn far away
 end
 
 function ENT:Bundle(morph)
@@ -873,7 +887,8 @@ function ENT:Bundle(morph)
 	return morph.bundle
 end
 
-function ENT:DrawBelly(morph, detailed, far)
+-- band: from BANDS
+function ENT:DrawBelly(morph, band)
 	local bundle = self:Bundle(morph)
 	local h = self.BodyHeight * drawRot
 	local squeezed = math.max(MIN_SHRINK / morph.size, 1 - self:GetSqueeze())
@@ -883,9 +898,13 @@ function ENT:DrawBelly(morph, detailed, far)
 	local ang = self:GetAngles()
 	ang:RotateAroundAxis(ang:Up(), self.Churn or 0)
 	bFwd, bLeft, bUp, bCenter = ang:Forward(), -ang:Right(), ang:Up(), self:GetPos()
-	if far then return DrawBlob() end
+	fx, fy, fz = bFwd:Unpack()
+	lx, ly, lz = bLeft:Unpack()
+	ux, uy, uz = bUp:Unpack()
+	cx, cy, cz = bCenter:Unpack()
+	if band.blob then return DrawBlob() end
 
-	local sides, sub = detailed and 6 or 4, detailed and 2 or 1
+	local sides, sub, strip = band.sides, band.bellySub, band.strip
 
 	local gape = (self.Agitation or 0) * 0.15
 	local since = drawNow - self:GetActStart() - PULL_TIME
@@ -914,9 +933,9 @@ function ENT:DrawBelly(morph, detailed, far)
 				local d = (theta / MOUTH_THETA - wave) / 0.2
 				k = k * (1 + BULGE * pump * math.exp(-d * d))
 			end
-			s.points[i] = Shell(phi, theta, k)
+			s.points[i] = ShellInto(s.points[i] or Vector(), phi, theta, k)
 		end
-		Flesh.Tube(s.points, sides, sub, StrandRadius, StrandColor, s)
+		Flesh.Tube(s.points, sides, sub, StrandRadius, StrandColor, s, strip)
 	end
 
 	for _, m in ipairs(bundle.tips) do
@@ -930,20 +949,40 @@ function ENT:DrawBelly(morph, detailed, far)
 		pts[2] = base + dir * (len * 0.35) - bUp * (len * 0.12)
 		pts[3] = base + dir * (len * 0.7) + wob * 0.5
 		pts[4] = base + dir * len + wob
-		Flesh.Tube(pts, sides, sub + 1, TipRadius, TipColor, m)
+		Flesh.Tube(pts, sides, sub + 1, TipRadius, TipColor, m, strip)
 	end
 end
 
 local legShift = Matrix()
 
 function ENT:Draw()
-	self:UpdateLimbs()
-	local morph = self.Morph
-	if not morph or not self.LimbState then return end
+	local start = SysTime()
+	local garbage = Profile.on and collectgarbage("count")
+	self:DrawCrawler()
+	local took = SysTime() - start
+	Evil.Cost("crawlers", took)
+	if garbage then Profile.Add("draw", took, math.max(0, collectgarbage("count") - garbage), "KB garbage") end
+end
 
+function ENT:DrawCrawler()
+	local morph = self:Creature()
+	if not morph then return end
+
+	-- mirrors and cameras keep whatever the player's own view picked
 	local pos = self:GetPos()
-	local detailed, far = Detailed(pos, morph.size), Far(pos, morph.size)
-	local sides, sub = detailed and 6 or 4, detailed and 3 or 1
+	local band = self.Band or BANDS[1]
+	if Evil.MainView() then
+		band = Evil.Band(self, Evil.Pixels(pos, morph.height), BANDS)
+		self.Band = band
+	end
+
+	local prof = Profile.on
+	local clock = prof and SysTime()
+	self:UpdateLimbs(morph, band)
+	if prof then Profile.Add("limbs", SysTime() - clock) end
+	if not self.LimbState then return end
+
+	local sides, sub, strip = band.sides, band.legSub, band.strip
 
 	drawNow = UnPredictedCurTime()
 	drawHeat = (self.Heat or 0) * (0.85 + 0.15 * math.sin(drawNow * 23 + math.sin(drawNow * 7) * 2))
@@ -965,7 +1004,10 @@ function ENT:Draw()
 	end
 	Flesh.SampleLight(pos, drawHeat)
 	render.SetMaterial(Flesh.Material)
-	if far then -- carries the legs along with the body between their updates
+	local verts
+	if prof then clock, verts = SysTime(), Flesh.Verts end
+	local carried = band.gap -- carries the legs along with the body between their updates
+	if carried then
 		legShift:SetTranslation(pos - self.LastPos)
 		cam.PushModelMatrix(legShift)
 	end
@@ -976,14 +1018,25 @@ function ENT:Draw()
 			local pts = Resample(st.points, COIL_POINTS, st.display or {})
 			st.display = pts
 			local b = Smooth(st.wrap)
-			for i = 1, COIL_POINTS do pts[i] = LerpVector(b, pts[i], st.coil[i]) end
-			Flesh.Tube(pts, sides, 1, LimbRadius, LimbColor, limb)
+			for i = 1, COIL_POINTS do
+				local x, y, z = pts[i]:Unpack()
+				local toX, toY, toZ = st.coil[i]:Unpack()
+				pts[i]:SetUnpacked(x + (toX - x) * b, y + (toY - y) * b, z + (toZ - z) * b)
+			end
+			Flesh.Tube(pts, sides, 1, LimbRadius, LimbColor, limb, strip)
 		else
-			Flesh.Tube(st.points, sides, st.lumps[1] and sub * 2 or sub, LimbRadius, LimbColor, limb)
+			Flesh.Tube(st.points, sides, st.lumps[1] and sub * 2 or sub, LimbRadius, LimbColor, limb, strip)
 		end
 	end
-	if far then cam.PopModelMatrix() end
-	if EvilCrawler.Setting("abdomen") > 0 then self:DrawBelly(morph, detailed, far) end
+	if carried then cam.PopModelMatrix() end
+	if prof then
+		Profile.Add("legs", SysTime() - clock, Flesh.Verts - verts, "verts")
+		clock, verts = SysTime(), Flesh.Verts
+	end
+	if EvilCrawler.Setting("abdomen") > 0 then
+		self:DrawBelly(morph, band)
+		if prof then Profile.Add("belly", SysTime() - clock, Flesh.Verts - verts, "verts") end
+	end
 
 	if cv_debug:GetBool() then
 		for _, leg in ipairs(morph.legs) do
