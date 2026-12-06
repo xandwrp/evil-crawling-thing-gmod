@@ -22,7 +22,9 @@ local IK_ITERATIONS = 3
 local LOD_DISTANCE = 1500
 local FAR_DISTANCE = 3000
 local FAR_GAP = { 0.07, 0.13 } -- seconds between leg updates when far, random so a group doesn't all update on one frame
-local LOD_FPS = 25 -- below this every crawler draws low res, however close
+local LOD_FPS = { 25, 35 } -- below the first every crawler draws low res, however close, above the second they go back
+-- the gap has to beat what low res gains, or it flips straight back and flickers
+local LOD_HOLD = { 5, 80 } -- seconds to stay low res before trying again, doubling each time it falls straight back
 local MIN_SHRINK = 0.3
 local SWIM_STILL = 60
 local SWIM_FAST = 250
@@ -455,8 +457,32 @@ function ENT:NeighboursPlanted(leg)
 	return true
 end
 
+local lowFps = false
+local avgFrame, lowUntil, raisedAt = nil, 0, -math.huge
+local hold = LOD_HOLD[1]
+local checkedFrame
+
+local function LowFps()
+	local frame = FrameNumber()
+	if frame == checkedFrame then return lowFps end
+	checkedFrame = frame
+
+	local ft = RealFrameTime()
+	avgFrame = Lerp(math.min(1, ft * 2), avgFrame or ft, ft) -- one hitch can't flip it
+	local now = RealTime()
+	if not lowFps and avgFrame > 1 / LOD_FPS[1] then
+		lowFps = true
+		hold = now - raisedAt < LOD_HOLD[1] and math.min(hold * 2, LOD_HOLD[2]) or LOD_HOLD[1]
+		lowUntil = now + hold
+	elseif lowFps and now > lowUntil and avgFrame < 1 / LOD_FPS[2] then
+		lowFps = false
+		raisedAt = now
+	end
+	return lowFps
+end
+
 local function Detailed(pos, size)
-	return RealFrameTime() < 1 / LOD_FPS and EyePos():DistToSqr(pos) < (LOD_DISTANCE * size) ^ 2
+	return not LowFps() and EyePos():DistToSqr(pos) < (LOD_DISTANCE * size) ^ 2
 end
 
 local function Far(pos, size)
