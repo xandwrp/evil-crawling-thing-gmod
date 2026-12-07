@@ -11,7 +11,7 @@ AddCSLuaFile("evil_crawler/cl_profile.lua")
 include("shared.lua")
 if not Evil then return end
 
-local cv_debug = CreateConVar("evil_crawler_debug", "0", 0, "Master debug: 1 draws the crawler's overlays and reports every egg-laying check with its numbers and thresholds. Set it in the server console; the world drawings need developer 1 on the client")
+CreateConVar("evil_crawler_debug_eggs", "0", 0, "Reports every egg-laying check with its numbers and thresholds, and draws the spots it tried. Set it in the server console; the world drawings need developer 1 on the client")
 
 include("sv_brain.lua")
 include("sv_attack.lua")
@@ -128,11 +128,43 @@ function ENT:Resize()
 	entMeta.SetCollisionBounds(self, Vector(-12, -12, -12) * size, Vector(12, 12, 12) * size)
 end
 
+-- Premature crawlers, out of a broken egg on a couple of legs, keep falling over. Losing grip drops it
+-- under gravity like a stun does, the tilt lands it on its side, and Crawl stands it back up.
+local STUMBLE_GAP = { 1.5, 5 }     -- seconds between falls
+local STUMBLE_DOWN = { 0.4, 0.9 }  -- seconds it lies there before it grips again
+local STUMBLE_TILT = { 1.0, 1.4 }  -- radians it tips onto its side
+local STUMBLE_SHOVE = 120          -- speed it tips over with
+local STUMBLE_RETRY = 0.3          -- seconds before trying again, when it was mid leap or strike
+-- Running, it trips onto its face as well, tumbling and skidding on.
+-- Without this the sideways tip is lost in its momentum and it looks like it never fell.
+local STUMBLE_RUN = 400            -- speed at which a trip is at its worst
+local STUMBLE_PITCH = { 0.8, 1.6 } -- radians it pitches nose first, at full run
+local STUMBLE_HOP = 150            -- speed it's flung up with, at full run
+local STUMBLE_SOUNDS = { "physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard4.wav" }
+
+function ENT:Stumble(now)
+	if self.Off or self.Falling or self:GetAct() ~= EvilCrawler.ACT_NONE then
+		self.NextStumble = now + STUMBLE_RETRY
+		return
+	end
+	self.NextStumble = now + math.Rand(STUMBLE_GAP[1], STUMBLE_GAP[2])
+	local up, fwd = self.BodyUp, self.Facing
+	local left = up:Cross(fwd)
+	local run = math.min(1, self.Vel:Length() / STUMBLE_RUN)
+	local side = math.random(2) == 1 and 1 or -1
+	self.LetGoUntil = now + math.Rand(STUMBLE_DOWN[1], STUMBLE_DOWN[2]) * (1 + run)
+	local tipped = Rotate(up, fwd, side * math.Rand(STUMBLE_TILT[1], STUMBLE_TILT[2]))
+	self.BodyUp = Rotate(tipped, left, run * math.Rand(STUMBLE_PITCH[1], STUMBLE_PITCH[2]))
+	self.Vel = self.Vel + left * (side * STUMBLE_SHOVE) + up * (run * STUMBLE_HOP)
+	self:EmitSound(STUMBLE_SOUNDS[math.random(#STUMBLE_SOUNDS)], 55, math.random(140, 170))
+end
+
 function ENT:Think()
 	local myTbl = entMeta.GetTable(self)
 	local now = CurTime()
 	myTbl.Off = myTbl.Switched(self)
 	myTbl.Resize(self)
+	if myTbl.NextStumble and now >= myTbl.NextStumble then myTbl.Stumble(self, now) end
 	myTbl.Crawl(self, FrameTime())
 	myTbl.UpdateAct(self, now)
 	myTbl.EggCheck(self, now)
@@ -152,7 +184,7 @@ function ENT:SenseSurface(pos, fwd, left, up, move)
 		if not tr.Hit or tr.StartSolid or tr.HitSky or tr.HitNoDraw then return false end
 		local hit = tr.Entity
 		if IsValid(hit) and SWINGS[entMeta.GetClass(hit)] then return false end
-		if cv_probes:GetBool() or cv_debug:GetBool() then debugoverlay.Line(from, tr.HitPos, 0.05, PROBE_COLOR, true) end
+		if cv_probes:GetBool() then debugoverlay.Line(from, tr.HitPos, 0.05, PROBE_COLOR, true) end
 		local near = 1 - math.min(1, tr.HitPos:Distance(pos) / reach)
 		local w = weight * near * near
 		if gap and tr.HitNormal:Dot(gap) < FACING then w = w * GAP_GRIP end

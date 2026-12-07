@@ -1,79 +1,31 @@
 AddCSLuaFile("shared.lua")
 AddCSLuaFile("cl_init.lua")
 include("shared.lua")
+if not Evil then return end
 
--- A physics prop: the spawn-menu PHX cannonball scaled to crawler size, skinned in crawler flesh on the client. Laid on a floor it settles like any other
--- object. Laid on a wall or ceiling it is glued in place (motion off) until something knocks it
--- loose: a hit, a shot, the gravity gun or the physics gun. After that it is a loose prop that rolls,
--- can be carried and thrown, and breaks if it is slammed hard enough or runs out of health.
+-- A physics prop: a plain sphere in a shell material. Laid on a floor it settles like any other
+-- object. Laid on a wall or ceiling it is glued in place (motion off) until something knocks it loose: a hit, a shot, the gravity gun or the physics
+-- gun. After that it is a loose prop that rolls, can be carried and thrown, and breaks if it is
+-- slammed hard enough or runs out of health.
 -- When its time is up it hatches into a crawler. Broken before then, it spills a few bones (always a
--- skull) that stay in the world, and a stillborn crawler that rots away like any other corpse.
+-- skull) that lie about for a couple of minutes, and a premature crawler that only lives a short while.
+--
+-- Think, at the bottom, is what hatches it. Everything else answers something done to it.
 
 local EGG_HEALTH = 10
-local EGG_THICK = EvilCrawler.EGG_THICK or 32
-local EGG_HALF = EvilCrawler.EGG_HALF
-local HULL_RINGS, HULL_SIDES = 5, 10 -- points on the ellipsoid it collides as
-local EGG_MASS = 30
+local EGG_RADIUS = EvilCrawler.EGG_RADIUS
+
+----------------------------------------------------------------------------------------------------
+-- Setup
+-- Laid by a crawler (sv_eggs.lua LayAt) or placed from the spawn menu.
+
 local GLUE_DOT = 0.7      -- surfaces flatter than this (normal.z) are floors; anything else glues
-local BREAK_SPEED = 450   -- impact speed that splits it
-local HURT_SPEED = 220    -- impact speed that starts to hurt it
-local HATCH_RETRY = 2     -- seconds between tries when there is no room to hatch
-local HATCH_FORCE = 5     -- tries before it hatches right where it lies anyway
-local DROP_PUSH = 40      -- speed it comes off the wall or ceiling with, away from the surface
-
-local STILLBORN_SIZE = 0.35 -- the dead crawler inside, against a newly hatched one
-
-local SKULL = "models/Gibs/HGIBS.mdl"
-local RIB = "models/Gibs/HGIBS_rib.mdl"
-local SPINE = "models/Gibs/HGIBS_spine.mdl"
--- Always spilled: the skull, a rib and a spine. Then a few more picked from BONES.
-local ALWAYS = { SKULL, RIB, SPINE }
-local BONES = { RIB, RIB, SPINE, "models/Gibs/HGIBS_scapula.mdl" }
-local BONE_MIN, BONE_MAX = 1, 2 -- extra bones on top of ALWAYS
-
--- Bones are plain props dropped on the map, so nothing removes them on its own. Without a timer every
--- broken egg leaves a handful lying about for the rest of the round.
-local BONE_LIFE = 120 -- seconds a spilled bone stays before it is cleaned up
-
--- A bone touching the egg feeds it: the egg draws it in and takes this many seconds off its gestation.
-local FEED = 30
-local SWALLOW = 0.3 -- seconds the bone takes to sink into the shell
-local SWALLOW_SCALE = 0.2 -- how small it has shrunk by the time it is gone
-local FEEDS = {
-	["models/gibs/hgibs.mdl"] = true,
-	["models/gibs/hgibs_rib.mdl"] = true,
-	["models/gibs/hgibs_scapula.mdl"] = true,
-	["models/gibs/hgibs_spine.mdl"] = true,
-}
-
--- A sphere the size of the scaled ball, in model space: the model's origin sits at the bottom of the
--- ball, so the hull runs from the origin up one whole diameter. Model physics do not scale with
--- SetModelScale, so it gets its own convex hull, and this one lines up with the mesh exactly.
--- The rings are offset by half a step so none of them lands on the equator of the sampling and
--- collapses into a single point: vphysics chokes on a hull with a ring of coincident points.
-local function Hull()
-	local pts = { Vector(0, 0, 0), Vector(0, 0, EGG_HALF.z * 2) }
-	for i = 1, HULL_RINGS do
-		local phi = math.pi * (i + 0.5) / (HULL_RINGS + 1)
-		local r, h = math.sin(phi), math.cos(phi)
-		for k = 0, HULL_SIDES - 1 do
-			local a = k / HULL_SIDES * math.pi * 2
-			pts[#pts + 1] = Vector(EGG_HALF.x * r * math.cos(a), EGG_HALF.y * r * math.sin(a), EGG_HALF.z * (1 + h))
-		end
-	end
-	return pts
-end
 
 function ENT:Initialize()
-	-- Solid and move type first: PhysicsInitConvex builds the object from what the entity is now,
-	-- and vphysics wants the solid type already set.
-	self:SetSolid(SOLID_VPHYSICS)
+	self:SetModel(self.Model)
+	self:SetMaterial(self.Material)
 	self:SetMoveType(MOVETYPE_VPHYSICS)
-	self:SetModel(EvilCrawler.EGG_MODEL)
-	self:SetModelScale(EvilCrawler.EGG_SCALE, 0)
-
-	self:PhysicsInitConvex(Hull())
-	self:SetCollisionBounds(Vector(-EGG_HALF.x, -EGG_HALF.y, 0), Vector(EGG_HALF.x, EGG_HALF.y, EGG_HALF.z * 2))
+	self:PhysicsInit(SOLID_VPHYSICS)
 	self:SetHealth(EGG_HEALTH)
 	self:SetMaxHealth(EGG_HEALTH)
 	self:SetSaveValue("m_takedamage", 2)
@@ -82,11 +34,12 @@ function ENT:Initialize()
 	if normal:LengthSqr() < 1e-4 then normal = Vector(0, 0, 1) end
 	normal = normal:GetNormalized()
 	self.LaidNormal = normal
+	-- Where its nest is. A laid egg is told, by the crawler laying it. Anything else founds one here.
+	self.NestPos = self.NestPos or self:GetPos()
 
 	local phys = self:GetPhysicsObject()
 	if IsValid(phys) then
-		phys:SetMass(EGG_MASS)
-		phys:SetMaterial("flesh")
+		phys:SetMaterial("Watermelon")
 		if normal.z < GLUE_DOT then
 			self.Glued = true
 			phys:EnableMotion(false)
@@ -98,11 +51,9 @@ function ENT:Initialize()
 		end
 	end
 
-	if not IsValid(self.Layer) then self.Layer = nil end
 	local time = math.max(1, EvilCrawler.Setting("egg_time"))
 	self.HatchAt = CurTime() + time
 	self.HatchTries = 0
-	self:SetNW2Float("EggHatchIn", time)
 end
 
 -- Placed from the spawn menu: on whatever was aimed at, lying flat on it and turned to face the
@@ -116,16 +67,12 @@ function ENT:SpawnFunction(ply, tr, class)
 	fwd:Normalize()
 	local ent = ents.Create(class)
 	if not IsValid(ent) then return end
-	ent:SetPos(tr.HitPos + normal)
+	ent:SetPos(tr.HitPos + normal * (EGG_RADIUS + 1))
 	ent:SetAngles(fwd:AngleEx(normal))
 	ent.SpawnNormal = normal
 	ent.Master = ply
 	ent:Spawn()
-	-- No Activate here. On a scripted entity with a SetModelScale on it, Activate throws away the
-	-- physics object and rebuilds a scaled SOLID_VPHYSICS one from the model, and the PHX cannonball
-	-- ships without a .phy: the engine then builds a convex hull out of the 1087-vertex render mesh.
-	-- That is 13 seconds of frozen game per spawn. The hull made in Initialize is already the right
-	-- size, so there is nothing to activate into.
+	ent:Activate()
 	-- Tied to whoever placed it, by creator. SetOwner would write the engine's own m_hOwnerEntity, the
 	-- field the physics side of the engine keeps for a physics entity, and that is what cost the snake
 	-- egg its collisions; SetCreator is GMod's who-made-this, which is all undo and cleanup need.
@@ -136,6 +83,20 @@ function ENT:SpawnFunction(ply, tr, class)
 	ply:AddCleanup("props", ent)
 	return ent
 end
+
+----------------------------------------------------------------------------------------------------
+-- Feeding
+-- A bone touching the egg feeds it: the egg draws it in and takes FEED seconds off its gestation.
+
+local FEED = 30
+local SWALLOW = 0.3 -- seconds the bone takes to sink into the shell
+local SWALLOW_SCALE = 0.2 -- how small it has shrunk by the time it is gone
+local FEEDS = {
+	["models/gibs/hgibs.mdl"] = true,
+	["models/gibs/hgibs_rib.mdl"] = true,
+	["models/gibs/hgibs_scapula.mdl"] = true,
+	["models/gibs/hgibs_spine.mdl"] = true,
+}
 
 -- Draws a bone in: it stops colliding, slides to the egg's middle while shrinking, then is gone.
 local function Swallow(egg, bone)
@@ -164,13 +125,18 @@ function ENT:Feed(bone)
 	if not FEEDS[string.lower(bone:GetModel() or "")] then return end
 	bone.EvilEggFed = true
 	self.HatchAt = self.HatchAt - FEED
-	self:SetNW2Float("EggHatchIn", math.max(0, self.HatchAt - CurTime()))
 	self:EmitSound("physics/flesh/flesh_squishy_impact_hard" .. math.random(1, 4) .. ".wav", 65, math.Rand(90, 110))
 	-- Changing a prop's collisions is not allowed inside the collision callback, so wait a tick.
 	timer.Simple(0, function()
 		if IsValid(bone) then Swallow(self, bone) end
 	end)
 end
+
+----------------------------------------------------------------------------------------------------
+-- Knocking it loose
+-- A glued egg comes off its wall when bumped, hit or grabbed.
+
+local DROP_PUSH = 40      -- speed it comes off the wall or ceiling with, away from the surface
 
 -- Off the wall and into the world as a loose prop.
 function ENT:Unglue()
@@ -192,11 +158,124 @@ function ENT:StartTouch(ent)
 	timer.Simple(0, function() if IsValid(self) then self:Unglue() end end)
 end
 
-function ENT:Think()
-	if not self.Broken and not self.Hatched and CurTime() >= self.HatchAt then self:Hatch() end
-	self:NextThink(CurTime() + 0.25)
-	return true
+-- Picked up with either gun, it comes off whatever it was stuck to. These run once the pickup has
+-- actually happened, so a pickup refused by prop protection leaves it where it is.
+function ENT:GravGunPunt() self:Unglue() return true end
+
+hook.Add("OnPhysgunPickup", "EvilCrawlerEggUnglue", function(_, ent)
+	if IsValid(ent) and ent:GetClass() == "evil_crawler_egg" then ent:Unglue() end
+end)
+hook.Add("GravGunOnPickedUp", "EvilCrawlerEggUnglue", function(_, ent)
+	if IsValid(ent) and ent:GetClass() == "evil_crawler_egg" then ent:Unglue() end
+end)
+
+----------------------------------------------------------------------------------------------------
+-- Birth
+-- Hatched, or broken open early, a crawler comes out knowing the nest it came from.
+
+local PREMATURE_SIZE = 0.35      -- a crawler out of a broken egg, against one that hatched
+local PREMATURE_LIFE = { 45, 90 } -- seconds a premature crawler lives
+
+-- Home is the nest the egg was laid in, and the crawler goes back there to lay its own. A nest whose
+-- young live long enough to eat keeps laying, one whose young don't dies out, so the nests that work
+-- are the ones that last.
+-- Premature: broken open early, it comes out small, with a quarter of its legs, and dies of it soon.
+-- Small is also what makes it easy to kill, hits to go down scale with size.
+local function Birth(egg, at, up, premature)
+	local crawler = ents.Create("evil_crawler")
+	if not IsValid(crawler) then return end
+	crawler:SetPos(at)
+	crawler:SetAngles(Angle(0, math.Rand(0, 360), 0))
+	crawler.Master = egg.Master
+	crawler.SpawnUp = up
+	crawler.Home = egg.NestPos
+	if premature then
+		crawler:SetBorn(math.max(0.05, EvilCrawler.Setting("size") * PREMATURE_SIZE))
+		crawler:SetRunt(true)
+	end
+	crawler:Spawn()
+	crawler:Activate()
+	-- It belongs to the egg's creator, if it has one.
+	local maker = egg:GetCreator()
+	if IsValid(maker) then
+		crawler:SetCreator(maker)
+		maker:AddCleanup("npcs", crawler)
+	end
+	if premature then
+		crawler.NextStumble = CurTime() + 1 -- it keeps falling over, see Stumble
+		timer.Simple(math.Rand(PREMATURE_LIFE[1], PREMATURE_LIFE[2]), function()
+			if IsValid(crawler) and crawler.State ~= "dead" then crawler:Die() end
+		end)
+	end
+	return crawler
 end
+
+----------------------------------------------------------------------------------------------------
+-- Breaking
+-- Out comes a few bones and, room under the cap allowing, a premature crawler.
+
+local SKULL = "models/Gibs/HGIBS.mdl"
+local RIB = "models/Gibs/HGIBS_rib.mdl"
+local SPINE = "models/Gibs/HGIBS_spine.mdl"
+-- Always spilled: the skull, a rib and a spine. Then a few more picked from BONES.
+local ALWAYS = { SKULL, RIB, SPINE }
+local BONES = { RIB, RIB, SPINE, "models/Gibs/HGIBS_scapula.mdl" }
+local BONE_MIN, BONE_MAX = 1, 2 -- extra bones on top of ALWAYS
+
+-- Bones are plain props dropped on the map, so nothing removes them on its own. Without a timer every
+-- broken egg leaves a handful lying about for the rest of the round.
+local BONE_LIFE = 120 -- seconds a spilled bone stays before it is cleaned up
+
+-- One bone flung out of the shell. It is an ordinary prop, so it goes on a timer.
+local function Bone(model, pos, vel)
+	local bone = ents.Create("prop_physics")
+	if not IsValid(bone) then return end
+	bone:SetModel(model)
+	bone:SetPos(pos)
+	bone:SetAngles(AngleRand())
+	bone:Spawn()
+	bone:Activate()
+	local phys = bone:GetPhysicsObject()
+	if IsValid(phys) then
+		phys:Wake()
+		phys:SetVelocity(vel)
+		phys:AddAngleVelocity(VectorRand() * 300)
+	end
+	SafeRemoveEntityDelayed(bone, BONE_LIFE)
+end
+
+function ENT:Break()
+	if self.Broken or self.Hatched then return end
+	self.Broken = true
+	local pos = self:WorldSpaceCenter()
+	local up = self.Glued and self.LaidNormal or Vector(0, 0, 1)
+	local fx = EffectData()
+	fx:SetOrigin(pos)
+	fx:SetNormal(up)
+	fx:SetColor(BLOOD_COLOR_YELLOW)
+	util.Effect("BloodImpact", fx)
+	self:EmitSound("physics/flesh/flesh_bloody_break.wav", 75, math.Rand(90, 110))
+
+	-- Out of the way first, so nothing spawned below starts inside the shell.
+	self:SetNotSolid(true)
+	self:SetNoDraw(true)
+
+	local models = { unpack(ALWAYS) }
+	for _ = 1, math.random(BONE_MIN, BONE_MAX) do models[#models + 1] = BONES[math.random(#BONES)] end
+	for _, model in ipairs(models) do
+		local out = (VectorRand() + up):GetNormalized()
+		Bone(model, pos + out * EGG_RADIUS * 0.6, out * math.Rand(80, 180))
+	end
+	if not EvilCrawler.AtCap() then Birth(self, pos + up * 4, up, true) end
+	SafeRemoveEntity(self)
+end
+
+----------------------------------------------------------------------------------------------------
+-- Damage
+-- Shots, hits and hard landings, all of which knock it loose and can break it.
+
+local BREAK_SPEED = 450   -- impact speed that splits it
+local HURT_SPEED = 220    -- impact speed that starts to hurt it
 
 function ENT:OnTakeDamage(dmg)
 	if self.Broken or self.Hatched then return end
@@ -228,72 +307,11 @@ function ENT:PhysicsCollide(data)
 	end
 end
 
--- Grabbing it with either gun pulls it off whatever it was stuck to.
-function ENT:GravGunPickupAllowed() self:Unglue() return true end
-function ENT:GravGunPunt() self:Unglue() return true end
+----------------------------------------------------------------------------------------------------
+-- Hatching
 
--- One bone flung out of the shell. It is an ordinary prop, so it goes on a timer.
-local function Bone(model, pos, vel)
-	local bone = ents.Create("prop_physics")
-	if not IsValid(bone) then return end
-	bone:SetModel(model)
-	bone:SetPos(pos)
-	bone:SetAngles(AngleRand())
-	bone:Spawn()
-	bone:Activate()
-	local phys = bone:GetPhysicsObject()
-	if IsValid(phys) then
-		phys:Wake()
-		phys:SetVelocity(vel)
-		phys:AddAngleVelocity(VectorRand() * 300)
-	end
-	SafeRemoveEntityDelayed(bone, BONE_LIFE)
-end
-
--- What was growing inside: a small crawler, already dead. Die() puts it in the corpse pose and
--- removes it after EvilCrawler.CORPSE_TIME, the same as a crawler killed in a fight.
-function ENT:Stillborn(pos, up)
-	local dead = ents.Create("evil_crawler")
-	if not IsValid(dead) then return end
-	dead:SetPos(pos + up * 4)
-	dead:SetAngles(Angle(0, math.Rand(0, 360), 0))
-	dead:SetBorn(math.max(0.05, EvilCrawler.Setting("size") * STILLBORN_SIZE))
-	dead.Master = self.Master
-	dead.SpawnUp = up
-	dead.Stillborn = true
-	dead:SetRunt(true)
-	dead:Spawn()
-	dead:Activate()
-	timer.Simple(0, function()
-		if IsValid(dead) and dead.Die and dead.State ~= "dead" then dead:Die() end
-	end)
-end
-
-function ENT:Break()
-	if self.Broken or self.Hatched then return end
-	self.Broken = true
-	local pos = self:WorldSpaceCenter()
-	local up = self.Glued and self.LaidNormal or Vector(0, 0, 1)
-	local fx = EffectData()
-	fx:SetOrigin(pos)
-	fx:SetNormal(up)
-	fx:SetColor(BLOOD_COLOR_YELLOW)
-	util.Effect("BloodImpact", fx)
-	self:EmitSound("physics/flesh/flesh_bloody_break.wav", 75, math.Rand(90, 110))
-
-	-- Out of the way first, so nothing spawned below starts inside the shell.
-	self:SetNotSolid(true)
-	self:SetNoDraw(true)
-
-	local models = { unpack(ALWAYS) }
-	for _ = 1, math.random(BONE_MIN, BONE_MAX) do models[#models + 1] = BONES[math.random(#BONES)] end
-	for _, model in ipairs(models) do
-		local out = (VectorRand() + up):GetNormalized()
-		Bone(model, pos + out * EGG_THICK * 0.3, out * math.Rand(80, 180))
-	end
-	self:Stillborn(pos, up)
-	SafeRemoveEntity(self)
-end
+local HATCH_RETRY = 2     -- seconds between tries when there is no room to hatch
+local HATCH_FORCE = 5     -- tries before it hatches right where it lies anyway
 
 function ENT:Hatch()
 	if self.Broken or self.Hatched then return end
@@ -305,7 +323,7 @@ function ENT:Hatch()
 	end
 	-- Still glued: hatch out the way it was laid. Loose: out of the top, wherever it ended up.
 	local normal = self.Glued and self.LaidNormal or Vector(0, 0, 1)
-	local at = self:GetPos() + normal * (EGG_THICK * 0.5 + 12)
+	local at = self:GetPos() + normal * (EGG_RADIUS + 12)
 	local room = util.TraceHull({
 		start = at, endpos = at,
 		mins = Vector(-12, -12, -12), maxs = Vector(12, 12, 12),
@@ -318,32 +336,17 @@ function ENT:Hatch()
 			self.HatchAt = CurTime() + HATCH_RETRY
 			return
 		end
-		at = self:WorldSpaceCenter()
-	end
-	local crawler = ents.Create("evil_crawler")
-	if not IsValid(crawler) then
-		self.HatchAt = CurTime() + HATCH_RETRY
-		return
+		at = self:GetPos()
 	end
 	self.Hatched = true
 	self:SetNotSolid(true)
-	crawler:SetPos(at)
-	crawler:SetAngles(Angle(0, math.Rand(0, 360), 0))
-	crawler.Master = self.Master
-	crawler.SpawnUp = normal
-	crawler:Spawn()
-	crawler:Activate()
-	-- The hatched crawler belongs to the egg's creator, if it has one.
-	local maker = self:GetCreator()
-	if IsValid(maker) then
-		crawler:SetCreator(maker)
-		maker:AddCleanup("npcs", crawler)
-	end
+	Birth(self, at, normal)
 	self:EmitSound("npc/barnacle/barnacle_tongue_pull1.wav", 70, 85)
 	SafeRemoveEntity(self)
 end
 
--- The physics gun pulls it loose too. Allowed or not is left to whoever else answers the hook.
-hook.Add("PhysgunPickup", "EvilCrawlerEggUnglue", function(_, ent)
-	if IsValid(ent) and ent:GetClass() == "evil_crawler_egg" then ent:Unglue() end
-end)
+function ENT:Think()
+	if not self.Broken and not self.Hatched and CurTime() >= self.HatchAt then self:Hatch() end
+	self:NextThink(CurTime() + 0.25)
+	return true
+end

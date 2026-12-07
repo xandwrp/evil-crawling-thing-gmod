@@ -476,8 +476,7 @@ function ENT:Ponder()
 		prey = self:Sense()
 	end
 	-- Looked for prey first: on its way to a nest a crawler still turns on whoever is standing in front
-	-- of it, and only takes the nest over when there is nobody about to deal with. This used to run
-	-- before Look and Sense, so a ready crawler walked past everyone for as long as the nest held out.
+	-- of it, and only takes the nest over when there is nobody about to deal with.
 	if not prey and self:EggSeek(now) then return end
 	self:SetPrey(prey or NULL)
 	if prey then
@@ -1157,7 +1156,8 @@ function ENT:Hurt(attacker, from)
 		self:KnockOut(now)
 		return
 	end
-	if self:Provoked(now, self:Weight(attacker) / self:Birth()) then
+	-- Too small to grab, too small to rage.
+	if not self:TooSmall() and self:Provoked(now, self:Weight(attacker) / self:Birth()) then
 		self:Rage(attacker, now)
 		return
 	end

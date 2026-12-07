@@ -1,0 +1,10 @@
+// The crawler egg's shell. Only the game's own textures, nothing shipped:
+// a white base tinted by $color2, with the relief from the PHX cannon bump map.
+"VertexLitGeneric"
+{
+	"$basetexture" "vgui/white"
+	"$bumpmap" "phoenix_storms/cannon_bump"
+	"$model" "1"
+	"$halflambert" "1"
+	"$color2" "[0.392 0.102 0.133]"
+}

@@ -67,8 +67,10 @@ end
 include("evil_api/init.lua")
 
 AddCSLuaFile("evil_crawler/sh_settings.lua")
+AddCSLuaFile("evil_crawler/sh_eggs.lua")
 AddCSLuaFile("evil_crawler/cl_scent.lua")
 include("evil_crawler/sh_settings.lua")
+include("evil_crawler/sh_eggs.lua")
 if CLIENT then
 	include("evil_crawler/cl_scent.lua")
 end

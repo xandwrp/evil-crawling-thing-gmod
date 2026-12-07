@@ -1,22 +1,26 @@
--- Laying. A crawler that has finished eating a body plants one egg somewhere secluded: a spot
--- nobody is looking at, closed in around it, ideally a corner under a roof, and hidden from the open
--- map and the walkways near it. Laying uses the meal up, so it has to finish another body before it
--- can lay again. While the urge is on it, it goes looking for such a place instead of wandering.
+-- Laying. A crawler that has finished eating a body gets the urge to lay one egg. Laying uses the meal
+-- up, so it has to finish another body before it can lay again.
+--
+-- Nests have a lineage. A crawler hatched from an egg remembers the nest it came from, its Home, and
+-- goes back there to lay. A nest whose young live long enough to eat keeps growing, one whose young
+-- don't dies out, so the nests that work are the ones that last, with nothing scoring them.
+-- A crawler with no home founds a nest somewhere secluded: a spot nobody is looking at, closed in
+-- around it, ideally a corner under a roof, and hidden from the open map and the walkways near it.
+-- That nest becomes its home. A home that is being watched and has no eggs left has been found and
+-- destroyed, and its crawler founds a new one.
+--
+-- Start at the bottom: EggCheck runs from Think and founds a nest where it stands, EggSeek runs from
+-- Ponder and walks it home, or out to found one. Both judge a spot with Measure.
 
-local EGG_THICK = 32     -- how thick the egg is; keep in step with EvilCrawler.EGG_THICK in the egg's shared.lua
--- Half its reach across the surface. The scaled ball is about 32 across, so both axes are checked at
--- the radius rather than trusting which way the model's long side points.
-local EGG_LONG = 17
-local EGG_WIDE = 17
--- How far the egg's origin sits off the face it rests on. The model's origin is at the bottom of the
--- ball, so a hair is all it takes: the ball then stands on the surface instead of sinking into it.
--- Walls and ceilings sink it in a little instead, so a glued egg looks stuck on rather than hovering
--- next to the surface.
+local EGG_ROOM = EvilCrawler.EGG_RADIUS + 1 -- room it needs from a wall, a hair past its shell
+-- How far the bottom of the egg sits off the face it rests on, so it stands on the surface instead of
+-- sinking into it. Walls and ceilings sink it in a little instead, so a glued egg looks stuck on
+-- rather than hovering next to the surface.
 local EGG_REST = 0.6
 local EGG_SINK = 1.5
 local WALL_GAP = 0.5     -- how close it snugs up to a neighbouring wall
 local SUPPORT_REACH = 10 -- how far under its rim the surface may drop away before it counts as overhanging
-local FIT_TRIES = 12     -- turns tried to find one where the egg does not stick into a wall
+local FIT_DIRS = 8       -- directions along the face checked for a wall inside the ball
 local EGG_REACH = 56     -- how far past its own height it looks for a surface (it stands BodyHeight off the floor)
 local EGG_SCAN = 1.5     -- seconds between checks while it walks
 local EGG_LAY_RANGE = 80 -- how close it has to get to the chosen nest to plant, on top of its own height
@@ -27,13 +31,16 @@ local NEST_TRIES = 16    -- surfaces tried per search
 local NEST_GAP = 1.5     -- seconds between searches
 local NEST_HOLD = 25     -- seconds it walks at one nest before giving up on it
 local NEST_PACE = 0.8    -- how hard it walks at one, against the 0.09 wander
+local NEST_SPREAD = 400  -- eggs this close to a home count as that nest's
+local HOME_HOLD = 90     -- seconds a trip home can take before it counts as a miss
+local HOME_MISSES = 3    -- trips that don't get home, or lays that find no room there, before it gives up on it
 
 -- What the verdict is measured against. Printed by the debug overlay so the numbers mean something.
 -- Hard requirements: room for the egg in front of the face, at least one wall meeting the face (an
--- edge between two planes; a full corner is better but not needed), a turn of the egg that lies flat
--- on solid surface without poking into a wall, and nobody looking at the spot right now. Past those
+-- edge between two planes; a full corner is better but not needed), room for the ball on solid
+-- surface without poking into a wall, and nobody looking at the spot right now. Past those
 -- it has to be secluded enough: tucked in, roofed over, and out of sight of the open map.
-local EGG_OPEN = EGG_THICK -- clear space in front of the face, in units (as thick as the egg)
+local EGG_OPEN = EvilCrawler.EGG_RADIUS * 2 -- clear space in front of the face, in units (as thick as the egg)
 local OPEN_REACH = EGG_OPEN + 24
 local EGG_ROOF = 160       -- a roof this close counts as cover
 local ROOF_REACH = EGG_ROOF + 40
@@ -42,7 +49,8 @@ local SHELL_RAYS = 20      -- rays fanned over the half-sphere in front of the f
 local SHELL_NEAR = 192     -- a ray that hits within this counts as shelter
 local SHELL_FAR = 1024     -- a ray that runs this far without hitting is a view out into the open
 local CORNER_REACH = 112   -- side walls this close count toward a corner
-local VIEW_RANGE = 1200    -- watchers and walkways further than this do not count
+local WATCH_RANGE = 4000   -- players further than this are not watching
+local VIEW_RANGE = 1200    -- walkways further than this do not count
 local VIEW_SAMPLES = 16    -- nav areas tested for a line of sight to the spot
 local SECLUDED = 0.25      -- seclusion it needs, 0 (open floor) to 1 (sealed pocket)
 local EDGE_SCORE = 0.8     -- what one wall (an edge) is worth against a full two-wall corner
@@ -50,6 +58,22 @@ local EDGE_SCORE = 0.8     -- what one wall (an edge) is worth against a full tw
 -- How the shelter score is put together; they add up to 1.
 local W_SHELL, W_CLOSE, W_CORNER, W_ROOF = 0.35, 0.15, 0.3, 0.2
 local EXPOSED = 0.3        -- how much a fully exposed spot loses off its shelter score
+
+local function Brush(from, to)
+	return util.TraceLine({ start = from, endpos = to, mask = MASK_SOLID_BRUSHONLY })
+end
+
+-- Two directions lying in the face, square to each other and to the normal.
+local function Frame(normal)
+	local side = normal:Cross(Vector(0, 0, 1))
+	if side:LengthSqr() < 1e-4 then side = normal:Cross(Vector(1, 0, 0)) end
+	side:Normalize()
+	return side, normal:Cross(side)
+end
+
+----------------------------------------------------------------------------------------------------
+-- Judging a spot
+-- Measure takes a point on a face and works out whether an egg can go there, and how hidden it is.
 
 -- The fan of shell rays in the face's own frame (z out of the face), spread evenly with a
 -- golden-angle spiral and kept off the grazing edge where they would just skim the surface.
@@ -64,63 +88,23 @@ do
 	end
 end
 
-local WALKING = { roam = true, search = true, track = true, listen = true, scavenge = true }
-
-local DIRS = {
-	Vector(0, 0, -1), Vector(0, 0, 1),
-	Vector(1, 0, 0), Vector(-1, 0, 0),
-	Vector(0, 1, 0), Vector(0, -1, 0),
-}
-
-local PASS_COLOR = Color(0, 255, 140)
-local FAIL_COLOR = Color(255, 90, 90)
-local NEST_COLOR = Color(0, 220, 255)
-
--- Off unless the convar says otherwise. The world drawings still need developer 1 on the client,
--- since debugoverlay only draws then, but a server running with developer 1 no longer fills its
--- console with an egg check several times a second.
-local function Debug()
-	local cv = GetConVar("evil_crawler_debug")
-	return cv ~= nil and cv:GetBool()
-end
-
-local function Say(ent, msg)
-	MsgN(string.format("[egg #%d] %s", ent:EntIndex(), msg))
-end
-
-local function Brush(from, to)
-	return util.TraceLine({ start = from, endpos = to, mask = MASK_SOLID_BRUSHONLY })
-end
-
--- Two directions lying in the face, square to each other and to the normal.
-local function Frame(normal)
-	local side = normal:Cross(Vector(0, 0, 1))
-	if side:LengthSqr() < 1e-4 then side = normal:Cross(Vector(1, 0, 0)) end
-	side:Normalize()
-	return side, normal:Cross(side)
-end
-
--- A turn of the egg lying flat on the face whose long and short axes all stay out of the brushes.
--- Returns the angle it would be planted at, or nil when every turn tried pokes into something.
+-- Whether the ball fits on the face: no wall inside it along the face, and solid surface under its rim
+-- all round, so it is not hanging half off a ledge. Returns the angle it is planted at, standing on the
+-- face at a random turn, or nil when it does not fit.
 local function FitAngle(at, normal)
-	local along = Frame(normal)
-	local center = at
-	local turn = math.Rand(0, 360)
-	for i = 1, FIT_TRIES do
-		local ang = along:AngleEx(normal)
-		ang:RotateAroundAxis(normal, turn + (i - 1) * (180 / FIT_TRIES))
-		local fwd, right = ang:Forward(), ang:Right()
-		local clear = true
-		for _, d in ipairs({ fwd * EGG_LONG, -fwd * EGG_LONG, right * EGG_WIDE, -right * EGG_WIDE }) do
-			local tr = Brush(center, center + d)
-			if tr.Hit or tr.StartSolid then clear = false break end
-			-- Solid surface under the rim too, so it is not hanging half off a ledge.
-			local rim = center + d * 0.6
-			local under = Brush(rim, rim - normal * (EGG_REST + SUPPORT_REACH))
-			if not under.Hit or under.StartSolid then clear = false break end
-		end
-		if clear then return ang end
+	local side, other = Frame(normal)
+	for i = 0, FIT_DIRS - 1 do
+		local a = i / FIT_DIRS * math.pi * 2
+		local d = (side * math.cos(a) + other * math.sin(a)) * EGG_ROOM
+		local tr = Brush(at, at + d)
+		if tr.Hit or tr.StartSolid then return nil end
+		local rim = at + d * 0.6
+		local under = Brush(rim, rim - normal * (EGG_REST + SUPPORT_REACH))
+		if not under.Hit or under.StartSolid then return nil end
 	end
+	local ang = side:AngleEx(normal)
+	ang:RotateAroundAxis(normal, math.Rand(0, 360))
+	return ang
 end
 
 -- Whether any living player has a clear line to the spot from close enough to notice it.
@@ -128,7 +112,7 @@ local function Watched(spot)
 	for _, ply in ipairs(player.GetAll()) do
 		if ply:Alive() then
 			local eye = ply:EyePos()
-			if eye:DistToSqr(spot) < VIEW_RANGE * VIEW_RANGE and not Brush(eye, spot).Hit then return true end
+			if eye:DistToSqr(spot) < WATCH_RANGE * WATCH_RANGE and not Brush(eye, spot).Hit then return true end
 		end
 	end
 	return false
@@ -148,11 +132,20 @@ local function Walkways(spot)
 	return seen / tried
 end
 
+-- Whether a live egg lies within radius of pos.
+local function EggsNear(pos, radius)
+	for _, ent in ipairs(ents.FindInSphere(pos, radius)) do
+		if ent:GetClass() == "evil_crawler_egg" and not ent.Broken and not ent.Hatched then return true end
+	end
+	return false
+end
+
 -- Every number a verdict is made of, cheapest first. Once a hard requirement fails the rest is left
 -- unmeasured (nil), so a long search does not pay for spots that could never pass. All the probes
 -- are brush-only: props, npcs and players standing about neither block a spot nor count as cover.
-local function Measure(at, normal)
-	local r = { normal = normal, rays = {} }
+-- Laying at home only needs room for the egg: the nest already proved itself by raising this crawler.
+local function Measure(at, normal, home)
+	local r = { normal = normal, rays = {}, home = home }
 	local from = at + normal * 2
 
 	local front = Brush(from, from + normal * OPEN_REACH)
@@ -175,7 +168,7 @@ local function Measure(at, normal)
 		local a, b = dist[axis], dist[axis + 2]
 		local i = (a and (not b or a <= b)) and axis or (b and axis + 2) or nil
 		if i then
-			local shift = dist[i] - EGG_LONG - WALL_GAP
+			local shift = dist[i] - EGG_ROOM - WALL_GAP
 			if shift > 0 then snug = snug + dirs[i] * shift end
 		end
 	end
@@ -189,11 +182,15 @@ local function Measure(at, normal)
 	r.walls = walls
 	r.edge = walls > 0
 	r.corner = corner and 1 or r.edge and EDGE_SCORE or 0
-	if not r.edge then return r end
+	if not r.edge and not home then return r end
 
 	r.fit = FitAngle(snug, normal)
 	r.fits = r.fit ~= nil
 	if not r.fits then return r end
+
+	-- Not into an egg already there. The probes are brush-only, so they would never see one.
+	r.free = not EggsNear(snug + normal * EvilCrawler.EGG_RADIUS, EvilCrawler.EGG_RADIUS * 2)
+	if not r.free or home then return r end
 
 	r.unseen = not Watched(from)
 	if not r.unseen then return r end
@@ -237,9 +234,28 @@ end
 -- Whether the spot passes, and a score to rank failures by: seclusion when it got that far,
 -- below zero when a hard requirement stopped it first.
 local function Verdict(r)
-	r.ok = (r.clear and r.edge and r.fits and r.unseen and r.secluded) and true or false
+	local hidden = r.home or (r.edge and r.unseen and r.secluded)
+	r.ok = (r.clear and r.fits and r.free and hidden) and true or false
 	r.score = r.seclusion or (r.unseen == false and -0.5 or -1)
 	return r.ok
+end
+
+----------------------------------------------------------------------------------------------------
+-- Debug output
+-- Only with evil_crawler_debug_eggs on: every spot it tries, with its numbers and what they had to beat.
+
+local PASS_COLOR = Color(0, 255, 140)
+local FAIL_COLOR = Color(255, 90, 90)
+local NEST_COLOR = Color(0, 220, 255)
+
+-- The world drawings also need developer 1 on the client, since debugoverlay only draws then.
+local cv_debug = GetConVar("evil_crawler_debug_eggs")
+local function Debug()
+	return cv_debug:GetBool()
+end
+
+local function Say(ent, msg)
+	MsgN(string.format("[egg #%d] %s", ent:EntIndex(), msg))
 end
 
 -- Why it failed, in the order the conditions are checked.
@@ -248,6 +264,7 @@ local function Why(r)
 	if not r.clear then out[#out + 1] = "open" end
 	if r.edge == false then out[#out + 1] = "edge" end
 	if r.fits == false then out[#out + 1] = "fit" end
+	if r.free == false then out[#out + 1] = "crowded" end
 	if r.unseen == false then out[#out + 1] = "watched" end
 	if r.seclusion and not r.secluded then out[#out + 1] = "exposed" end
 	return #out > 0 and table.concat(out, ",") or "none"
@@ -293,38 +310,80 @@ local function DrawProbe(r, tag)
 end
 
 -- The thresholds themselves, so the numbers on the probes can be read without the source.
-function ENT:EggLegend(at, normal)
-	if not Debug() then return end
+local function Legend(at, normal)
 	debugoverlay.Line(at, at + normal * 8, 3, NEST_COLOR, true)
 	debugoverlay.Text(at, string.format("EGG needs: open>=%d, a wall beside it (edge), room to lie flat on solid ground, unwatched, seclusion>=%.2f",
 		EGG_OPEN, SECLUDED), 3, true)
 end
 
+----------------------------------------------------------------------------------------------------
+-- Planting
+-- The last check and the egg itself, wherever the spot came from.
+
 -- Everything a chosen point has to pass, wherever it was found. Measured again on arrival, because
 -- someone may have walked into view of it since it was picked.
-function ENT:EggPlantable(at, normal)
-	local r = Measure(at, normal)
+function ENT:EggPlantable(at, normal, home)
+	local r = Measure(at, normal, home)
 	if Debug() then Report(self, r, self:GetPos():Distance(at)) end
 	return Verdict(r), r
 end
 
+-- home: laying at its own nest, which only needs room. Otherwise it founds a nest here, its new home.
+function ENT:LayAt(at, normal, home)
+	local ok, r = self:EggPlantable(at, normal, home)
+	if not ok then
+		if Debug() then Say(self, "refused at the last check") end
+		return false
+	end
+	local egg = ents.Create("evil_crawler_egg")
+	if not IsValid(egg) then return false end
+	-- Resting on the face, slid snug against its wall, at the turn the fit check found. r.at is a
+	-- point on the face; the egg's origin is its centre, a radius further out.
+	egg:SetPos(r.at + normal * EvilCrawler.EGG_RADIUS)
+	egg:SetAngles(r.fit)
+	egg.SpawnNormal = normal
+	egg.Master = self.Master
+	if not home then self.Home = r.at end
+	egg.NestPos = self.Home
+	egg:Spawn()
+	egg:Activate()
+	EvilCrawler.EggsChanged()
+	-- A laid egg belongs to whoever owns the crawler that laid it, if anyone does, so it gets cleaned
+	-- up with their props too. Laid by a map crawler there is no creator and nothing to record.
+	local maker = self:GetCreator()
+	if IsValid(maker) then egg:SetCreator(maker) end
+	self.EggReady = false
+	self:EmitSound("physics/flesh/flesh_squishy_impact_hard3.wav", 65, math.Rand(90, 105))
+	if Debug() then Say(self, "egg planted") end
+	return true
+end
+
+----------------------------------------------------------------------------------------------------
+-- Laying where it stands
+-- Faces right around the body: founding a nest as it walks, or finding room for an egg at home.
+
+local DIRS = {
+	Vector(0, 0, -1), Vector(0, 0, 1),
+	Vector(1, 0, 0), Vector(-1, 0, 0),
+	Vector(0, 1, 0), Vector(0, -1, 0),
+}
+
 -- A face of the world near the body that is secluded enough for an egg. The body sits a whole
 -- BodyHeight off the surface it walks on, so the probes reach that much further, and a second set
 -- runs along the surface under its feet, where the floor meets the walls and the corners are.
-function ENT:EggSpot()
+function ENT:EggSpot(home)
 	local pos = self:GetPos()
-	local h = self.BodyHeight or 64
-	local reach = EGG_REACH + h
+	local reach = EGG_REACH + self.BodyHeight
 	local probes = {}
 	for _, dir in ipairs(DIRS) do probes[#probes + 1] = { pos, dir, reach } end
-	local up = self.BodyUp or Vector(0, 0, 1)
+	local up = self.BodyUp
 	local feet = util.TraceLine({ start = pos, endpos = pos - up * reach, mask = MASK_SOLID_BRUSHONLY })
 	if feet.Hit and not feet.StartSolid then
 		local low = feet.HitPos + feet.HitNormal * EGG_REST
 		local side, other = Frame(feet.HitNormal)
 		for _, dir in ipairs({ side, other, -side, -other, (side + other):GetNormalized(), (side - other):GetNormalized(),
 			(other - side):GetNormalized(), (-side - other):GetNormalized() }) do
-			probes[#probes + 1] = { low, dir, EGG_REACH + EGG_LONG }
+			probes[#probes + 1] = { low, dir, EGG_REACH + EGG_ROOM }
 		end
 	end
 	local bestR
@@ -334,7 +393,7 @@ function ENT:EggSpot()
 		if tr.Hit and tr.HitWorld and not tr.StartSolid and not tr.HitSky then
 			local normal = tr.HitNormal
 			local at = tr.HitPos + normal * EGG_REST
-			local r = Measure(at, normal)
+			local r = Measure(at, normal, home)
 			if Verdict(r) then
 				if Debug() then Report(self, r, pos:Distance(at)); DrawProbe(r, "walk-by PASS") end
 				return r.at, normal
@@ -343,9 +402,19 @@ function ENT:EggSpot()
 			if not bestR or r.score > bestR.score then bestR = r end
 		end
 	end
-	if Debug() then self:EggLegend(pos + self.BodyUp * 30, self.BodyUp) end
+	if Debug() then Legend(pos + up * 30, up) end
 	return nil, nil, bestR
 end
+
+function ENT:LayEgg(home)
+	local at, normal = self:EggSpot(home)
+	if not at then return false end
+	return self:LayAt(at, normal, home)
+end
+
+----------------------------------------------------------------------------------------------------
+-- Hunting for a nest
+-- Faces out across the map, picked and walked to while it has the urge.
 
 -- A secluded face out in the map, visible from the body so there is somewhere to walk to. This is
 -- the difference between hunting for a nest and happening to wander past one.
@@ -382,10 +451,71 @@ function ENT:EggNest()
 			NEST_TRIES, faces, bestR and bestR.score or 0,
 			bestR and (" (" .. Tag(bestR, 0) .. ")") or ""))
 		if bestR then DrawProbe(bestR, "best") end
-		self:EggLegend(from, self.BodyUp)
+		Legend(from, self.BodyUp)
 	end
 	-- Nothing passed: no nest. The best failure is only handed back for the debug report, never walked to.
 	return nil, nil, bestR
+end
+
+----------------------------------------------------------------------------------------------------
+-- Going home
+-- A crawler with a nest lays there, and only founds another once that one is lost.
+
+local function LoseHome(self, why)
+	if Debug() then Say(self, "giving up on home: " .. why) end
+	self.Home, self.HomeBy, self.HomeMisses = nil, nil, nil
+end
+
+local function MissHome(self, why)
+	self.HomeMisses = (self.HomeMisses or 0) + 1
+	if self.HomeMisses >= HOME_MISSES then LoseHome(self, why) end
+end
+
+-- Walks home, and lays there once close. Returns true while it has taken over the goal, like EggSeek.
+function ENT:GoHome(now)
+	local home = self.Home
+	if self:GetPos():Distance(home) >= EGG_LAY_RANGE + self.BodyHeight then
+		self.HomeBy = self.HomeBy or now + HOME_HOLD
+		if now > self.HomeBy then
+			self.HomeBy = nil
+			MissHome(self, "can't get there")
+			if not self.Home then return false end
+		end
+		self.Still = false
+		self.Pace = NEST_PACE
+		self.Goal = home
+		return true
+	end
+	self.HomeBy = nil
+	-- Found and cleared out: someone can see it and none of its eggs are left.
+	if not EggsNear(home, NEST_SPREAD) and Watched(home) then
+		LoseHome(self, "nest destroyed")
+		return false
+	end
+	if now < (self.NextEgg or 0) then return false end
+	self.NextEgg = now + EGG_SCAN
+	if self:LayEgg(true) then
+		self.HomeMisses = nil
+		return false
+	end
+	MissHome(self, "no room at the nest")
+	return false
+end
+
+----------------------------------------------------------------------------------------------------
+-- Entry points
+-- EggCheck from Think, EggSeek from Ponder. Both hold off the same way, through Busy.
+
+local WALKING = { roam = true, search = true, track = true, listen = true, scavenge = true }
+
+-- Why a crawler with the urge can't go laying right now, or nil when it can. Only while it is walking
+-- about: not hunting, feeding, fleeing, raging or being driven. At the cap it keeps the urge and lays
+-- once there is room again.
+local function Busy(self)
+	if self:GetAct() ~= EvilCrawler.ACT_NONE then return "mid-action" end
+	if self:Piloted() then return "piloted" end
+	if not WALKING[self.State] then return "in " .. tostring(self.State) end
+	if EvilCrawler.EggsFull() then return "at the cap" end
 end
 
 -- While the egg is ready: walk at a nest it already chose, or pick a new one every so often. Returns
@@ -395,19 +525,7 @@ function ENT:EggSeek(now)
 		self.EggGoal = nil
 		return false
 	end
-	-- Only a crawler that is actually walking about goes looking, the same whitelist EggCheck uses.
-	-- This used to test self.Carrion, which is a method and so always true, so it held off on every
-	-- thought and never looked at all; the hunting and tending flags it also tested do not exist on
-	-- the crawler. States off the list (hunting, feeding, fleeing, raging) hold off here, and
-	-- EggCheck lays the egg where it stands once it is free again.
-	local hold
-	if self:GetAct() ~= EvilCrawler.ACT_NONE then
-		hold = "mid-action"
-	elseif self.Piloted and self:Piloted() then
-		hold = "piloted"
-	elseif not WALKING[self.State] then
-		hold = "in " .. tostring(self.State)
-	end
+	local hold = Busy(self)
 	if hold then
 		if Debug() and self.EggNote ~= hold then
 			self.EggNote = hold
@@ -416,11 +534,12 @@ function ENT:EggSeek(now)
 		return false
 	end
 	self.EggNote = nil
+	if self.Home then return self:GoHome(now) end
 
 	local goal = self.EggGoal
 	if goal then
 		local d = self:GetPos():Distance(goal.pos)
-		if d < EGG_LAY_RANGE + (self.BodyHeight or 64) then
+		if d < EGG_LAY_RANGE + self.BodyHeight then
 			if Debug() then Say(self, string.format("arrived at nest d=%d, planting", math.floor(d))) end
 			self:LayAt(goal.pos, goal.normal)
 			self.EggGoal = nil
@@ -464,54 +583,12 @@ function ENT:EggSeek(now)
 	return true
 end
 
-function ENT:LayAt(at, normal)
-	-- At the cap, eggs still waiting counted, another one would only sit unhatched. EggCheck makes
-	-- this test too, but EggSeek reaches LayAt by walking to a nest instead of going through it.
-	if EvilCrawler.EggsFull() then
-		if Debug() then Say(self, "at the cap, not laying") end
-		return false
-	end
-	local ok, r = self:EggPlantable(at, normal)
-	if not ok then
-		if Debug() then Say(self, "refused at the last check") end
-		return false
-	end
-	local egg = ents.Create("evil_crawler_egg")
-	if not IsValid(egg) then return false end
-	-- Resting on the face, slid snug against its wall, at the turn the fit check found.
-	egg:SetPos(r.at)
-	egg:SetAngles(r.fit)
-	egg.SpawnNormal = normal
-	egg.Layer = self
-	egg.Master = self.Master
-	egg:Spawn()
-	-- No Activate: on a scripted entity with a SetModelScale on it, Activate rebuilds the physics object
-	-- from the model, and the cannonball has no .phy to rebuild it from (see the egg's SpawnFunction).
-	-- A laid egg belongs to whoever owns the crawler that laid it, if anyone does, so it gets cleaned
-	-- up with their props too. Laid by a map crawler there is no creator and nothing to record.
-	local maker = self:GetCreator()
-	if IsValid(maker) then egg:SetCreator(maker) end
-	self.EggReady = false
-	self:EmitSound("physics/flesh/flesh_squishy_impact_hard3.wav", 65, math.Rand(90, 105))
-	if Debug() then Say(self, "egg planted") end
-	return true
-end
-
-function ENT:LayEgg()
-	local at, normal = self:EggSpot()
-	if not at then return false end
-	return self:LayAt(at, normal)
-end
-
--- Only while it is walking about: not hunting, feeding, fleeing, raging or being driven. The
--- readiness flag is set when a body is finished and spent when the egg is planted.
+-- Founds a nest wherever it is walking past a good spot. A crawler with a home lays there instead.
+-- The readiness flag is set when a body is finished and spent when the egg is planted.
 function ENT:EggCheck(now)
-	if EvilCrawler.Setting("eggs") <= 0 then return end
-	if not self.EggReady then return end
+	if EvilCrawler.Setting("eggs") <= 0 or not self.EggReady or self.Home then return end
 	if now < (self.NextEgg or 0) then return end
 	self.NextEgg = now + EGG_SCAN
-	if self:GetAct() ~= EvilCrawler.ACT_NONE then return end
-	if self.Piloted and self:Piloted() then return end
-	if self.Tending or not WALKING[self.State] then return end
+	if Busy(self) then return end
 	self:LayEgg()
 end

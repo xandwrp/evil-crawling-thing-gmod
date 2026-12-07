@@ -34,7 +34,7 @@ local function Segments(rand, count, total)
 	return lengths
 end
 
--- Share of the usual legs a runt (the stillborn crawler from a broken egg) grows.
+-- Share of the usual legs a runt (the premature crawler out of a broken egg) grows.
 EvilCrawler.RUNT_LEGS = 0.25
 
 -- legShare scales how many legs it grows (1 or nil for a normal crawler), never below two.

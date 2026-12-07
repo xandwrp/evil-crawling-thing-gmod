@@ -144,6 +144,7 @@ function ENT:WouldTake(ply)
 end
 
 function ENT:CanAttack(ent)
+	if CurTime() < (self.PokedUntil or 0) then return false end
 	if Proxy(ent):WorldSpaceCenter():Distance(self:GetPos()) >= ATTACK_REACH * self.Scale then return false end
 	if not self:Reachable(ent) then return false end
 	if ent:IsPlayer() then return self:WouldTake(ent) end
@@ -575,6 +576,29 @@ function ENT:Seize(ply, now)
 	self:SetAct(ACT_GRAPPLE)
 	self:SetActStart(now)
 	self:SetState("grapple")
+end
+
+local POKE_SIZE = 0.5    -- smaller than this, or than the spawn size setting if that is smaller, and it can't grab or rage
+local POKE_BACKOFF = 2   -- seconds after a poke before it can strike again
+local POKE_HOP = 250     -- speed it skitters back off its victim with
+
+-- Too small to take anyone. Never true at the spawn size itself, so only premature crawlers out of a
+-- broken egg are ever this small, and only while they're under POKE_SIZE.
+function ENT:TooSmall()
+	return self:Size() < math.min(EvilCrawler.Setting("size"), POKE_SIZE)
+end
+
+-- What a crawler too small to grab does at the end of its strike: a nip, then it skitters back and
+-- keeps after its victim, but can't strike again for a moment. Not Flee: fleeing ends in hiding,
+-- which would send it off for the whole hide_time after every poke.
+function ENT:Poke(victim, now)
+	local center = Proxy(victim):WorldSpaceCenter()
+	victim:TakeDamage(NIP_DAMAGE, self, self)
+	if victim:IsPlayer() then victim:ViewPunch(Angle(math.Rand(2, 5), math.Rand(-3, 3), math.Rand(-4, 4))) end
+	sound.Play(NIP_SOUNDS[math.random(#NIP_SOUNDS)], center, 60, math.random(130, 160), 0.5)
+	self:Release()
+	self.Vel = (self:GetPos() - center):GetNormalized() * POKE_HOP
+	self.PokedUntil = now + POKE_BACKOFF
 end
 
 function ENT:LetGo(ply)
@@ -1373,6 +1397,8 @@ function ENT:UpdateAct(now)
 			if center:Distance(self:GetPos()) >= reach or not self:Reachable(victim) then
 				if victim:IsPlayer() then Souls:Watch(victim, "dodge") end
 				self:Release()
+			elseif self:TooSmall() then
+				self:Poke(victim, now)
 			elseif victim:IsPlayer() then
 				self:Seize(victim, now)
 			else
