@@ -1129,9 +1129,21 @@ function ENT:OnTakeDamage(dmg)
 	end)
 end
 
+-- Premature crawlers never rage, and rage is the only way into the knocked out state where blows add up,
+-- so their hits are counted here instead: two separate damage events, of any size, and it dies.
+local RUNT_HITS = 2
+
 function ENT:Hurt(attacker, from)
 	local now = CurTime()
 	if self:GetAct() == EvilCrawler.ACT_DEAD then return end
+
+	if self:GetRunt() then
+		self.RuntHits = (self.RuntHits or 0) + 1
+		if self.RuntHits >= RUNT_HITS then
+			self:Die()
+			return
+		end
+	end
 
 	if now >= (self.NextPain or 0) then
 		self.NextPain = now + 1.5

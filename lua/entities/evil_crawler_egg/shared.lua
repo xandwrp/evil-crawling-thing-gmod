@@ -9,7 +9,9 @@ ENT.RenderGroup = RENDERGROUP_OPAQUE
 -- setting ent.NoDuplicate on the instance does nothing at all.
 ENT.DoNotDuplicate = true
 
--- Already the right size, with its own collision model. Its radius is EvilCrawler.EGG_RADIUS, in
--- evil_crawler/sh_eggs.lua, where the crawler laying it can read it too.
-ENT.Model = "models/hunter/misc/sphere075x075.mdl"
-ENT.Material = "evil_crawler/egg_shell"
+-- The spawn-menu PHX cannonball, the same ball the snake's egg is, scaled so the ball's radius is
+-- EvilCrawler.EGG_RADIUS. Its origin sits at the base of the ball, so cl_init.lua draws the shell and
+-- init.lua builds the hull in that same space.
+ENT.Model = "models/props_phx/cannonball.mdl"
+-- The model is 44.8 across at scale 1, so this lands the ball's radius on EGG_RADIUS.
+ENT.ModelScale = EvilCrawler.EGG_RADIUS / 22.4

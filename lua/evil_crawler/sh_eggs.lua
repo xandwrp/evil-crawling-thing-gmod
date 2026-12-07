@@ -4,7 +4,8 @@ EvilCrawler = EvilCrawler or {}
 
 ----------------------------------------------------------------------------------------------------
 -- The egg's size
--- The radius of its model (the egg's ENT.Model), whose origin is at its centre.
+-- The radius of its model (the egg's ENT.Model), the spawn-menu PHX cannonball. Its origin sits
+-- at the base of the ball, so a placed egg's position is the point it rests on.
 EvilCrawler.EGG_RADIUS = 18
 
 ----------------------------------------------------------------------------------------------------
