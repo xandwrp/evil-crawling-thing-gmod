@@ -3,11 +3,10 @@ AddCSLuaFile("cl_init.lua")
 include("shared.lua")
 if not Evil then return end
 
--- A physics prop: the spawn-menu PHX cannonball in a shell drawn on the client. Laid on a floor it
--- settles like any other object. Laid on a wall or ceiling it is glued in place (motion off) until
--- something knocks it loose: a hit, a shot, the gravity gun or the physics gun. After that it is a
--- loose prop that rolls, can be carried and thrown, and breaks if it is slammed hard enough or runs
--- out of health.
+-- A physics prop: a plain sphere in a shell drawn on the client. Laid on a floor it settles like any
+-- other object. Laid on a wall or ceiling it is glued in place (motion off) until something knocks it
+-- loose: a hit, a shot, the gravity gun or the physics gun. After that it is a loose prop that rolls,
+-- can be carried and thrown, and breaks if it is slammed hard enough or runs out of health.
 -- When its time is up it hatches into a crawler. Broken before then, it spills a few bones (always a
 -- skull) that lie about for a couple of minutes, and a premature crawler that only lives a short while.
 --
@@ -23,20 +22,20 @@ local EGG_MASS = 30
 
 local GLUE_DOT = 0.7      -- surfaces flatter than this (normal.z) are floors; anything else glues
 
--- A sphere the size of the scaled ball, in model space: the model's origin sits at the bottom of
--- the ball, so the hull runs from the origin up one whole diameter. Model physics do not scale
--- with SetModelScale, so it gets its own convex hull. The rings are offset by half a step so
--- none of them lands on the equator and collapses into a point: vphysics chokes on those.
+-- A sphere the size of the model, in model space: the model's origin is its centre, so the hull runs
+-- one radius either way from it. Built by hand rather than off the model's own collision, so its shape
+-- is exactly EGG_RADIUS and nothing depends on the model shipping a .phy. The rings are offset by half
+-- a step so none of them lands on the equator and collapses into a point: vphysics chokes on those.
 local HULL_RINGS, HULL_SIDES = 5, 10
 
 local function Hull()
-	local pts = { Vector(0, 0, 0), Vector(0, 0, EGG_RADIUS * 2) }
+	local pts = { Vector(0, 0, -EGG_RADIUS), Vector(0, 0, EGG_RADIUS) }
 	for i = 1, HULL_RINGS do
 		local phi = math.pi * (i + 0.5) / (HULL_RINGS + 1)
 		local r, h = math.sin(phi), math.cos(phi)
 		for k = 0, HULL_SIDES - 1 do
 			local a = k / HULL_SIDES * math.pi * 2
-			pts[#pts + 1] = Vector(EGG_RADIUS * r * math.cos(a), EGG_RADIUS * r * math.sin(a), EGG_RADIUS * (1 + h))
+			pts[#pts + 1] = Vector(EGG_RADIUS * r * math.cos(a), EGG_RADIUS * r * math.sin(a), EGG_RADIUS * h)
 		end
 	end
 	return pts
@@ -46,10 +45,9 @@ function ENT:Initialize()
 	-- Solid and move type first: PhysicsInitConvex builds the object from what the entity is now.
 	self:SetSolid(SOLID_VPHYSICS)
 	self:SetModel(self.Model)
-	self:SetModelScale(self.ModelScale, 0)
 	self:SetMoveType(MOVETYPE_VPHYSICS)
 	self:PhysicsInitConvex(Hull())
-	self:SetCollisionBounds(Vector(-EGG_RADIUS, -EGG_RADIUS, 0), Vector(EGG_RADIUS, EGG_RADIUS, EGG_RADIUS * 2))
+	self:SetCollisionBounds(Vector(-EGG_RADIUS, -EGG_RADIUS, -EGG_RADIUS), Vector(EGG_RADIUS, EGG_RADIUS, EGG_RADIUS))
 	self:SetHealth(EGG_HEALTH)
 	self:SetMaxHealth(EGG_HEALTH)
 	self:SetSaveValue("m_takedamage", 2)
@@ -92,16 +90,13 @@ function ENT:SpawnFunction(ply, tr, class)
 	fwd:Normalize()
 	local ent = ents.Create(class)
 	if not IsValid(ent) then return end
-	-- The ball's origin is its base, so it goes right on the spot.
-	ent:SetPos(tr.HitPos + normal)
+	ent:SetPos(tr.HitPos + normal * (EGG_RADIUS + 1))
 	ent:SetAngles(fwd:AngleEx(normal))
 	ent.SpawnNormal = normal
 	ent.Master = ply
 	ent:Spawn()
-	-- No Activate here. On a scripted entity with a SetModelScale on it, Activate throws away the
-	-- physics object and rebuilds one from the model, and the PHX cannonball ships without a .phy:
-	-- the engine then builds a hull out of its 1087-vertex render mesh, which freezes the game for
-	-- 13 seconds, every spawn. The hull made in Initialize is already the right size.
+	-- No Activate here: it rebuilds the physics object from the model and discards the hull built in
+	-- Initialize, which is already the right size for the sphere.
 	-- Tied to whoever placed it, by creator. SetOwner would write the engine's own m_hOwnerEntity, the
 	-- field the physics side of the engine keeps for a physics entity, and that is what cost the snake
 	-- egg its collisions; SetCreator is GMod's who-made-this, which is all undo and cleanup need.
@@ -352,8 +347,7 @@ function ENT:Hatch()
 	end
 	-- Still glued: hatch out the way it was laid. Loose: out of the top, wherever it ended up.
 	local normal = self.Glued and self.LaidNormal or Vector(0, 0, 1)
-	-- The ball's origin is its base, so its top is one whole diameter up.
-	local at = self:GetPos() + normal * (EGG_RADIUS * 2 + 12)
+	local at = self:GetPos() + normal * (EGG_RADIUS + 12)
 	local room = util.TraceHull({
 		start = at, endpos = at,
 		mins = Vector(-12, -12, -12), maxs = Vector(12, 12, 12),
