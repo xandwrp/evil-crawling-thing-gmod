@@ -2,7 +2,7 @@ include("shared.lua")
 
 -- The egg's shell: the game's own cannon bump map over a white base tinted to the egg's colour, so
 -- nothing from the game is redistributed. It is a model material (VertexLitGeneric), so map light and
--- flashlights land on it on their own. Built at load, the same way the snake's egg builds its own.
+-- flashlights land on it on their own. Built at load, the way the snake's egg builds its own.
 local TINT = Vector(0.392, 0.102, 0.133) -- Color(100, 26, 34), the egg's own red
 
 local Shell = CreateMaterial("evil_crawler_egg_shell_tinted", "VertexLitGeneric", {
@@ -12,9 +12,17 @@ local Shell = CreateMaterial("evil_crawler_egg_shell_tinted", "VertexLitGeneric"
 	["$halflambert"] = 1,
 })
 
-Shell:SetVector("$color2", TINT)
+-- The tint goes on when the egg first draws, not at load: a material that has not been built yet
+-- drops it and the shell stays plain white.
+local tinted
+local function Tint()
+	if tinted then return end
+	tinted = true
+	Shell:SetVector("$color2", TINT)
+end
 
 function ENT:Draw()
+	Tint()
 	render.MaterialOverride(Shell)
 	self:DrawModel()
 	render.MaterialOverride()
