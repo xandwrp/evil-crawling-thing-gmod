@@ -338,14 +338,15 @@ function ENT:LayAt(at, normal, home)
 	local egg = ents.Create("evil_crawler_egg")
 	if not IsValid(egg) then return false end
 	-- Resting on the face, slid snug against its wall, at the turn the fit check found. r.at is a
-	-- point on the face, and the ball's origin is its base, so the egg goes right there.
-	egg:SetPos(r.at)
+	-- point on the face; the egg's origin is its centre, a radius further out.
+	egg:SetPos(r.at + normal * EvilCrawler.EGG_RADIUS)
 	egg:SetAngles(r.fit)
 	egg.SpawnNormal = normal
 	egg.Master = self.Master
 	if not home then self.Home = r.at end
 	egg.NestPos = self.Home
 	egg:Spawn()
+	egg:Activate()
 	EvilCrawler.EggsChanged()
 	-- A laid egg belongs to whoever owns the crawler that laid it, if anyone does, so it gets cleaned
 	-- up with their props too. Laid by a map crawler there is no creator and nothing to record.

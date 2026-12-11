@@ -1131,6 +1131,8 @@ end
 
 -- Premature crawlers never rage, and rage is the only way into the knocked out state where blows add up,
 -- so their hits are counted here instead: two separate damage events, of any size, and it dies.
+-- This ignores the killable setting on purpose. A runt is a small detail, not a real crawler, so
+-- killable only guards the full grown ones.
 local RUNT_HITS = 2
 
 function ENT:Hurt(attacker, from)

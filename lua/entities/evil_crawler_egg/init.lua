@@ -25,7 +25,6 @@ local GLUE_DOT = 0.7      -- surfaces flatter than this (normal.z) are floors; a
 function ENT:Initialize()
 	self:SetModel(self.Model)
 	self:SetMoveType(MOVETYPE_VPHYSICS)
-	-- The sphere ships its own collision model, so the engine's own object is the right shape and size.
 	self:PhysicsInit(SOLID_VPHYSICS)
 	self:SetHealth(EGG_HEALTH)
 	self:SetMaxHealth(EGG_HEALTH)
@@ -74,7 +73,7 @@ function ENT:SpawnFunction(ply, tr, class)
 	ent.SpawnNormal = normal
 	ent.Master = ply
 	ent:Spawn()
-	-- No Activate: Initialize already built the physics object and set its mass and glue state.
+	ent:Activate()
 	-- Tied to whoever placed it, by creator. SetOwner would write the engine's own m_hOwnerEntity, the
 	-- field the physics side of the engine keeps for a physics entity, and that is what cost the snake
 	-- egg its collisions; SetCreator is GMod's who-made-this, which is all undo and cleanup need.
@@ -338,7 +337,7 @@ function ENT:Hatch()
 			self.HatchAt = CurTime() + HATCH_RETRY
 			return
 		end
-		at = self:WorldSpaceCenter()
+		at = self:GetPos()
 	end
 	self.Hatched = true
 	self:SetNotSolid(true)
