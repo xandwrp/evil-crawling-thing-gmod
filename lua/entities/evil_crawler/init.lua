@@ -125,6 +125,7 @@ function ENT:Resize()
 	if size == myTbl.Scale then return end
 	myTbl.Scale = size
 	myTbl.BodyHeight = myTbl.BaseHeight * size
+	-- Has to fit inside the bullet sphere, see EvilCrawlerShot in sv_brain.
 	entMeta.SetCollisionBounds(self, Vector(-12, -12, -12) * size, Vector(12, 12, 12) * size)
 end
 

@@ -4,8 +4,9 @@ EvilCrawler = EvilCrawler or {}
 
 ----------------------------------------------------------------------------------------------------
 -- The egg's size
--- The radius of the egg's model (its ENT.Model), 36.1 across. The model's origin is the centre of
--- the ball, so an egg's position is a whole radius off what it rests on.
+-- The egg's radius, confirmed in game: GetModelRadius gives 18.04.
+-- It's a constant because the nest needs it to pick a spot, before there's an egg to ask.
+-- The model's origin is the centre of the ball, so an egg's position is a whole radius off what it rests on.
 EvilCrawler.EGG_RADIUS = 18
 
 ----------------------------------------------------------------------------------------------------
@@ -28,6 +29,8 @@ function EvilCrawler.AtCap()
 end
 
 -- Eggs in play: laid by a crawler or placed from the spawn menu, not yet hatched or broken.
+-- Only this class, so eggs built on it, like glee's weird egg, don't count, and crawlers can lay
+-- while one waits on the cap. They're rare enough that it doesn't matter.
 function EvilCrawler.EggCount()
 	local n = 0
 	for _, egg in ipairs(ents.FindByClass("evil_crawler_egg")) do

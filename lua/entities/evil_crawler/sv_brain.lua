@@ -1443,6 +1443,11 @@ function ENT:ShotHits(src, dir, range, shooter)
 	return hit, enter
 end
 
+-- The legs are only drawn, they reach well past the collision box, so bullets are caught here instead,
+-- against a sphere round the body. The bullet then stops at the sphere, short of the box.
+-- That only holds while the box sits inside the sphere. A corner poking out (12 * size * 1.73 vs
+-- BodyHeight * SHOT_RADIUS, short legged crawlers) lets the bullet reach the box too,
+-- and OnTakeDamage counts the same shot a second time.
 hook.Add("EntityFireBullets", "EvilCrawlerShot", function(shooter, data)
 	shooter.EvilCrawlerFiredAt = CurTime()
 	local dir = data.Dir:GetNormalized()
