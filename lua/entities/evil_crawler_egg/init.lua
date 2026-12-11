@@ -22,32 +22,11 @@ local EGG_MASS = 30
 
 local GLUE_DOT = 0.7      -- surfaces flatter than this (normal.z) are floors; anything else glues
 
--- A sphere the size of the model, in model space: the model's origin is its centre, so the hull runs
--- one radius either way from it. Built by hand rather than off the model's own collision, so its shape
--- is exactly EGG_RADIUS and nothing depends on the model shipping a .phy. The rings are offset by half
--- a step so none of them lands on the equator and collapses into a point: vphysics chokes on those.
-local HULL_RINGS, HULL_SIDES = 5, 10
-
-local function Hull()
-	local pts = { Vector(0, 0, -EGG_RADIUS), Vector(0, 0, EGG_RADIUS) }
-	for i = 1, HULL_RINGS do
-		local phi = math.pi * (i + 0.5) / (HULL_RINGS + 1)
-		local r, h = math.sin(phi), math.cos(phi)
-		for k = 0, HULL_SIDES - 1 do
-			local a = k / HULL_SIDES * math.pi * 2
-			pts[#pts + 1] = Vector(EGG_RADIUS * r * math.cos(a), EGG_RADIUS * r * math.sin(a), EGG_RADIUS * h)
-		end
-	end
-	return pts
-end
-
 function ENT:Initialize()
-	-- Solid and move type first: PhysicsInitConvex builds the object from what the entity is now.
-	self:SetSolid(SOLID_VPHYSICS)
 	self:SetModel(self.Model)
 	self:SetMoveType(MOVETYPE_VPHYSICS)
-	self:PhysicsInitConvex(Hull())
-	self:SetCollisionBounds(Vector(-EGG_RADIUS, -EGG_RADIUS, -EGG_RADIUS), Vector(EGG_RADIUS, EGG_RADIUS, EGG_RADIUS))
+	-- The sphere ships its own collision model, so the engine's own object is the right shape and size.
+	self:PhysicsInit(SOLID_VPHYSICS)
 	self:SetHealth(EGG_HEALTH)
 	self:SetMaxHealth(EGG_HEALTH)
 	self:SetSaveValue("m_takedamage", 2)
@@ -95,8 +74,7 @@ function ENT:SpawnFunction(ply, tr, class)
 	ent.SpawnNormal = normal
 	ent.Master = ply
 	ent:Spawn()
-	-- No Activate here: it rebuilds the physics object from the model and discards the hull built in
-	-- Initialize, which is already the right size for the sphere.
+	-- No Activate: Initialize already built the physics object and set its mass and glue state.
 	-- Tied to whoever placed it, by creator. SetOwner would write the engine's own m_hOwnerEntity, the
 	-- field the physics side of the engine keeps for a physics entity, and that is what cost the snake
 	-- egg its collisions; SetCreator is GMod's who-made-this, which is all undo and cleanup need.

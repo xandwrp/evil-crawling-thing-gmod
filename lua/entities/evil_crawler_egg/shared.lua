@@ -11,5 +11,5 @@ ENT.DoNotDuplicate = true
 
 -- The hunter sphere at its own size: 36.1 across, so its radius is already EvilCrawler.EGG_RADIUS
 -- and nothing has to scale it. Its origin is the centre of the ball, so cl_init.lua draws the shell
--- and init.lua builds the collision hull in that same space.
+-- ball, so cl_init.lua draws the shell around that same point. It ships its own collision model too,
 ENT.Model = "models/hunter/misc/sphere075x075.mdl"
