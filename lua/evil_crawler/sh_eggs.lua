@@ -4,7 +4,8 @@ EvilCrawler = EvilCrawler or {}
 
 ----------------------------------------------------------------------------------------------------
 -- The egg's size
--- The radius of its model (the egg's ENT.Model), whose origin is at its centre.
+-- The radius of the egg's model (its ENT.Model), 36.1 across. The model's origin is the centre of
+-- the ball, so an egg's position is the middle of the shell, half a radius off what it rests on.
 EvilCrawler.EGG_RADIUS = 18
 
 ----------------------------------------------------------------------------------------------------

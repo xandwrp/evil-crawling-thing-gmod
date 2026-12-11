@@ -3,10 +3,10 @@ AddCSLuaFile("cl_init.lua")
 include("shared.lua")
 if not Evil then return end
 
--- A physics prop: a plain sphere in a shell material. Laid on a floor it settles like any other
--- object. Laid on a wall or ceiling it is glued in place (motion off) until something knocks it loose: a hit, a shot, the gravity gun or the physics
--- gun. After that it is a loose prop that rolls, can be carried and thrown, and breaks if it is
--- slammed hard enough or runs out of health.
+-- A physics prop: a plain sphere in a shell drawn on the client. Laid on a floor it settles like any
+-- other object. Laid on a wall or ceiling it is glued in place (motion off) until something knocks it
+-- loose: a hit, a shot, the gravity gun or the physics gun. After that it is a loose prop that rolls,
+-- can be carried and thrown, and breaks if it is slammed hard enough or runs out of health.
 -- When its time is up it hatches into a crawler. Broken before then, it spills a few bones (always a
 -- skull) that lie about for a couple of minutes, and a premature crawler that only lives a short while.
 --
@@ -14,6 +14,7 @@ if not Evil then return end
 
 local EGG_HEALTH = 10
 local EGG_RADIUS = EvilCrawler.EGG_RADIUS
+local EGG_MASS = 30
 
 ----------------------------------------------------------------------------------------------------
 -- Setup
@@ -23,8 +24,8 @@ local GLUE_DOT = 0.7      -- surfaces flatter than this (normal.z) are floors; a
 
 function ENT:Initialize()
 	self:SetModel(self.Model)
-	self:SetMaterial(self.Material)
 	self:SetMoveType(MOVETYPE_VPHYSICS)
+	-- The sphere ships its own collision model, so the engine's own object is the right shape and size.
 	self:PhysicsInit(SOLID_VPHYSICS)
 	self:SetHealth(EGG_HEALTH)
 	self:SetMaxHealth(EGG_HEALTH)
@@ -39,6 +40,7 @@ function ENT:Initialize()
 
 	local phys = self:GetPhysicsObject()
 	if IsValid(phys) then
+		phys:SetMass(EGG_MASS)
 		phys:SetMaterial("Watermelon")
 		if normal.z < GLUE_DOT then
 			self.Glued = true
@@ -72,7 +74,7 @@ function ENT:SpawnFunction(ply, tr, class)
 	ent.SpawnNormal = normal
 	ent.Master = ply
 	ent:Spawn()
-	ent:Activate()
+	-- No Activate: Initialize already built the physics object and set its mass and glue state.
 	-- Tied to whoever placed it, by creator. SetOwner would write the engine's own m_hOwnerEntity, the
 	-- field the physics side of the engine keeps for a physics entity, and that is what cost the snake
 	-- egg its collisions; SetCreator is GMod's who-made-this, which is all undo and cleanup need.
@@ -336,7 +338,7 @@ function ENT:Hatch()
 			self.HatchAt = CurTime() + HATCH_RETRY
 			return
 		end
-		at = self:GetPos()
+		at = self:WorldSpaceCenter()
 	end
 	self.Hatched = true
 	self:SetNotSolid(true)

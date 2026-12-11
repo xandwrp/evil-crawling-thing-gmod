@@ -9,7 +9,7 @@ ENT.RenderGroup = RENDERGROUP_OPAQUE
 -- setting ent.NoDuplicate on the instance does nothing at all.
 ENT.DoNotDuplicate = true
 
--- Already the right size, with its own collision model. Its radius is EvilCrawler.EGG_RADIUS, in
--- evil_crawler/sh_eggs.lua, where the crawler laying it can read it too.
+-- The hunter sphere at its own size: 36.1 across, so its radius is already EvilCrawler.EGG_RADIUS and
+-- nothing has to scale it. Its origin is the centre of the ball, so cl_init.lua draws the shell around
+-- that same point, and it ships its own collision model, so init.lua just asks the engine for one.
 ENT.Model = "models/hunter/misc/sphere075x075.mdl"
-ENT.Material = "evil_crawler/egg_shell"
